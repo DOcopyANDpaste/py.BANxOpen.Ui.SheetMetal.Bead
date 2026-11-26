@@ -1,5 +1,7 @@
 """The presenter turns blocks into BeadControls, calls one BeadTool gesture and renders the view; no decisions."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 
 from banxopen.foundation import OperationResult

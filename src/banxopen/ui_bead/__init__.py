@@ -4,4 +4,6 @@ Run `application/Bead.py` in NX. Every decision is `banxopen.sheetmetal.nx.BeadT
 NX.
 """
 
+from __future__ import annotations
+
 __version__ = "1.0.0"
