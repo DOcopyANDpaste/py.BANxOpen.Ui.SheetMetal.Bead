@@ -1,11 +1,14 @@
 """The Styler dialog, rewired by overriding its callbacks: the generated file is never edited. Each override is one
-delegation to the presenter. OK needs none: the generated ok_cb calls apply_cb."""
+delegation to the presenter. OK needs none: the generated ok_cb calls apply_cb. It is also the BA Bead custom feature's
+UI library: `edited` is the bead Edit with Rollback opened it on."""
 
 # The Styler-generated base class is untyped Python: pyright infers its attributes as None and its callbacks as
 # returning None. These rules would only report that inference here.
 # pyright: reportOptionalMemberAccess=false, reportIncompatibleMethodOverride=false, reportArgumentType=false
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from banxopen.foundation.ui import NxMessenger, ui_callback
 from banxopen.sheetmetal.nx import BeadTool, SheetMetalServices
@@ -15,16 +18,26 @@ from banxopen.ui_bead.presenter import BeadPresenter
 from banxopen.ui_bead.text import UiText
 from banxopen.ui_bead.view import BeadDialogView
 
+if TYPE_CHECKING:
+    import NXOpen.Features
+
 TITLE = UiText.DEFAULT.title
 
 
 class BeadDialog(BLOCKUI_BEAD):
     """Mode: interactive."""
 
-    def __init__(self, services: SheetMetalServices, messenger: NxMessenger, text: UiText | None = None) -> None:
+    def __init__(
+        self,
+        services: SheetMetalServices,
+        messenger: NxMessenger,
+        text: UiText | None = None,
+        edited: NXOpen.Features.CustomFeature | None = None,
+    ) -> None:
         self._tool = BeadTool.create(services)
         self._messenger = messenger
         self._text = text or UiText.DEFAULT
+        self._edited = edited
         self._presenter: BeadPresenter | None = None
         super().__init__()  # generated: creates the dialog and registers its callbacks
 
@@ -32,7 +45,7 @@ class BeadDialog(BLOCKUI_BEAD):
     def initialize_cb(self) -> int:
         super().initialize_cb()  # generated: finds the blocks
         view = BeadDialogView(self.theDialog, self._text)
-        self._presenter = BeadPresenter(self._tool, view, self._messenger, self._text)
+        self._presenter = BeadPresenter(self._tool, view, self._messenger, self._text, self._edited)
         view.connect(self._presenter)
         self._presenter.on_initialize()
         return 0
@@ -45,7 +58,7 @@ class BeadDialog(BLOCKUI_BEAD):
     @ui_callback(TITLE)
     def update_cb(self, block: object) -> int:
         match BeadDialogView.update_of(block):  # type: ignore[arg-type]  # a UIBlock
-            case blocks.CURVES | blocks.BEAD_FEATURES:
+            case blocks.CURVES:
                 self._p.on_selection_changed()
             case blocks.CLEAR_BUTTON:
                 self._p.on_clear()

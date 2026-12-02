@@ -15,8 +15,6 @@ class UiText:
 
     title = "Bead"
 
-    select_bead_feature = "Select Bead Feature"
-    select_bead_feature_tip = "Select existing Bead features to update to the chosen SPEC"
     select_curves = "Select Curves or Sketch"
     select_curves_tip = "Each connected chain of curves becomes one bead; draw a sketch on the fly if needed"
 

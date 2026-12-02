@@ -39,7 +39,6 @@ def bead_view(controls: BeadControls, *rows: BeadSpecRow, info=None, kept=frozen
 
 @dataclass
 class Contents:
-    bead_features: tuple
     curve_sections: tuple
 
 
@@ -52,6 +51,7 @@ class FakeTool:
         self.apply_result: OperationResult[str] = OperationResult.success("Bead(s) created/updated.")
         self.closed = False
         self.fail_next = False
+        self.edited = None
 
     def _view(self, controls, info=None):
         if self.fail_next:
@@ -61,12 +61,20 @@ class FakeTool:
             controls = replace(controls, picked_spec=self.prefill, bead_spec="B1005010")
         return bead_view(controls, *self.rows, info=info)
 
-    def open(self, controls):
-        self.calls.append(("open", controls))
+    def open(self, controls, edited=None):
+        self.calls.append(("open", controls, edited))
+        self.edited = edited
         return self._view(controls, self.open_info)
 
-    def selection_changed(self, curve_block_objects, feature_block_objects, controls):
-        self.calls.append(("selection_changed", tuple(curve_block_objects), tuple(feature_block_objects), controls))
+    @property
+    def is_editing(self):
+        return self.edited is not None
+
+    def initial_curve_sections(self):
+        return (f"copy of {self.edited}",) if self.edited is not None else ()
+
+    def selection_changed(self, curve_block_objects, controls):
+        self.calls.append(("selection_changed", tuple(curve_block_objects), controls))
         return self._view(controls)
 
     def controls_changed(self, controls, *, bead_spec_changed=False):
@@ -75,7 +83,7 @@ class FakeTool:
 
     def delete_lines(self, indices):
         self.calls.append(("delete_lines", tuple(indices)))
-        return Contents(("feature",), ("section",))
+        return Contents(("section",))
 
     def apply(self, controls):
         self.calls.append(("apply", controls))
@@ -92,7 +100,6 @@ class FakeView:
         self.flip = False
         self.preview = False
         self.curves = ["c1"]
-        self.features: list = []
         self.tree: list | None = None
         self.tree_builds = 0
         self.checked: list = []
@@ -122,14 +129,11 @@ class FakeView:
     def curve_objects(self):
         return list(self.curves)
 
-    def feature_objects(self):
-        return list(self.features)
-
-    def set_block_contents(self, features, sections):
-        self.features, self.curves = list(features), list(sections)
+    def set_curve_sections(self, sections):
+        self.curves = list(sections)
 
     def clear_selection(self):
-        self.set_block_contents((), ())
+        self.set_curve_sections(())
 
     def show_specs(self, columns, rows):
         self.tree = list(rows)
@@ -162,9 +166,9 @@ class FakeMessenger:
         return True
 
 
-def started(tool=None):
+def started(tool=None, edited=None):
     tool, view, messenger = tool or FakeTool(), FakeView(), FakeMessenger()
-    presenter = BeadPresenter(tool, view, messenger)
+    presenter = BeadPresenter(tool, view, messenger, edited=edited)
     presenter.on_initialize()
     presenter.on_shown()
     return presenter, tool, view, messenger
@@ -261,32 +265,57 @@ def test_a_new_bead_spec_shows_the_librarys_message():
     assert messenger.shown[-1][1] == "No row matches"
 
 
-def test_deleting_lines_sets_both_blocks_from_the_tool_then_refreshes():
+def test_deleting_lines_sets_the_curve_block_from_the_tool_then_refreshes():
     p, tool, view, _ = started()
 
     p.on_lines_deleted([0])
 
     assert tool.calls[-2] == ("delete_lines", (0,))
-    assert view.features == ["feature"] and view.curves == ["section"]
+    assert view.curves == ["section"]
     assert tool.calls[-1][0] == "selection_changed"
 
 
-def test_clear_empties_both_blocks():
+def test_clear_empties_the_curve_block():
     p, tool, _, _ = started()
 
     p.on_clear()
 
-    assert tool.calls[-1][1:3] == ((), ())
+    assert tool.calls[-1][1] == ()
 
 
-def test_apply_shows_the_librarys_message_and_rereads():
-    p, tool, _, messenger = started()
+def test_apply_shows_the_librarys_message_clears_the_created_curves_and_rereads():
+    p, tool, view, messenger = started()
 
     assert p.on_apply() == 0
 
     result, message = messenger.shown[-1]
     assert result.ok and message == "Bead(s) created/updated."
-    assert tool.calls[-1][0] == "selection_changed"
+    assert view.curves == []  # they carry beads now: Apply again would be refused
+    assert tool.calls[-1][:2] == ("selection_changed", ())
+
+
+def test_creating_opens_the_tool_with_no_edited_bead_and_an_untouched_curve_block():
+    _, tool, view, _ = started()
+
+    assert tool.calls[0][2] is None
+    assert view.curves == ["c1"]
+
+
+def test_editing_opens_the_tool_on_the_bead_and_seeds_the_curve_block_with_its_curves():
+    _, tool, view, _ = started(edited="BA Bead(3)")
+
+    assert tool.calls[0][2] == "BA Bead(3)"
+    assert view.curves == ["copy of BA Bead(3)"]
+    assert tool.calls[1][:2] == ("selection_changed", ("copy of BA Bead(3)",))
+
+
+def test_an_edit_apply_keeps_the_curves():
+    p, tool, view, _ = started(edited="BA Bead(3)")
+
+    assert p.on_apply() == 0
+
+    assert view.curves == ["copy of BA Bead(3)"]
+    assert tool.calls[-1][:2] == ("selection_changed", ("copy of BA Bead(3)",))
 
 
 def test_a_blocked_apply_keeps_the_dialog_open_with_the_librarys_reason():

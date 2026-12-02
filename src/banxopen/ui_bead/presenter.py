@@ -1,6 +1,9 @@
 """Mode: interactive. Reads the blocks into `BeadControls`, calls one `BeadTool` gesture and renders the `BeadView`
 it returns. Every decision (which SPECs are offered, what blocks Apply, the pre-fill, the wording) is the library's;
-the presenter owns only the control values, among them the row checked in the SPEC tree."""
+the presenter owns only the control values, among them the row checked in the SPEC tree.
+
+The dialog is the BA Bead custom feature's UI library: opened from the menu it creates beads; opened by Edit with
+Rollback it edits the one bead it was opened on (`edited`)."""
 
 from __future__ import annotations
 
@@ -21,18 +24,18 @@ Direction = tuple[tuple[float, float, float], tuple[float, float, float]]
 
 class BlockContents(Protocol):
     @property
-    def bead_features(self) -> Sequence[Any]: ...
-    @property
     def curve_sections(self) -> Sequence[Any]: ...
 
 
 class Tool(Protocol):
-    """What the dialog uses of `banxopen.sheetmetal.nx.BeadTool`. Selection objects are opaque here."""
+    """What the dialog uses of `banxopen.sheetmetal.nx.BeadTool`. Selection objects and the edited bead are opaque
+    here."""
 
-    def open(self, controls: BeadControls) -> BeadView: ...
-    def selection_changed(
-        self, curve_block_objects: Sequence[Any], feature_block_objects: Sequence[Any], controls: BeadControls
-    ) -> BeadView: ...
+    def open(self, controls: BeadControls, edited: Any = None) -> BeadView: ...
+    @property
+    def is_editing(self) -> bool: ...
+    def initial_curve_sections(self) -> Sequence[Any]: ...
+    def selection_changed(self, curve_block_objects: Sequence[Any], controls: BeadControls) -> BeadView: ...
     def controls_changed(self, controls: BeadControls, *, bead_spec_changed: bool = False) -> BeadView: ...
     def delete_lines(self, indices: Sequence[int]) -> BlockContents: ...
     def apply(self, controls: BeadControls) -> OperationResult[str]: ...
@@ -49,8 +52,7 @@ class View(Protocol):
     def flipped(self) -> bool: ...
     def preview_on(self) -> bool: ...
     def curve_objects(self) -> list[Any]: ...
-    def feature_objects(self) -> list[Any]: ...
-    def set_block_contents(self, features: Sequence[Any], sections: Sequence[Any]) -> None: ...
+    def set_curve_sections(self, sections: Sequence[Any]) -> None: ...
     def clear_selection(self) -> None: ...
     def show_specs(self, columns: Sequence[Column], rows: Sequence[TreeRow[BeadSpecRow]]) -> None: ...
     def check_spec(self, picked: BeadSpecRow | None) -> None: ...
@@ -104,11 +106,15 @@ def spec_rows(view: BeadView) -> tuple[TreeRow[BeadSpecRow], ...]:
 
 
 class BeadPresenter:
-    def __init__(self, tool: Tool, view: View, messenger: Messenger, text: UiText | None = None) -> None:
+    def __init__(
+        self, tool: Tool, view: View, messenger: Messenger, text: UiText | None = None, edited: Any = None
+    ) -> None:
+        """`edited`: the BA Bead Edit with Rollback opened the dialog on, None to create beads."""
         self._tool = tool
         self._view = view
         self._messenger = messenger
         self._text = text or UiText.DEFAULT
+        self._edited = edited
         self._picked: BeadSpecRow | None = None
         self._shown = False
         self._last: BeadView | None = None
@@ -118,9 +124,16 @@ class BeadPresenter:
     # ---- Dialog callbacks ----
 
     def on_initialize(self) -> None:
-        """Reads the part. The SPEC tree waits for `on_shown`: NX refuses tree columns until the dialog is shown, and so
-        does the message the view may carry."""
-        self._guard("initialize", lambda: self._render(self._tool.open(self._controls()), notify=False))
+        """Reads the part; in edit mode the curve block starts with the edited bead's curves. The SPEC tree waits for
+        `on_shown`: NX refuses tree columns until the dialog is shown, and so does the message the view may carry.
+        A Reset re-runs this, which puts the edited bead's curves back."""
+
+        def open_tool() -> None:
+            self._render(self._tool.open(self._controls(), self._edited), notify=False)
+            if self._tool.is_editing:
+                self._view.set_curve_sections(self._tool.initial_curve_sections())
+
+        self._guard("initialize", open_tool)
         self._info = self._last.info if self._last is not None else None
 
     def on_shown(self) -> None:
@@ -133,7 +146,7 @@ class BeadPresenter:
             self._messenger.show_result(OperationResult.success(), info)
 
     def on_selection_changed(self) -> None:
-        """Either selection block, including a sketch drawn on the fly in the curve block finishing or cancelling."""
+        """The curve block, including a sketch drawn on the fly in it finishing or cancelling."""
         self._guard("selection", self._selection_changed)
 
     def on_clear(self) -> None:
@@ -167,23 +180,26 @@ class BeadPresenter:
         self._guard("SPEC tree check", check)
 
     def on_lines_deleted(self, indices: Sequence[int]) -> None:
-        """The selection list's delete button: the lines' beads leave both selection blocks."""
+        """The selection list's delete button: the lines' chains leave the curve block."""
 
         def delete() -> None:
             if not indices:
                 return
             contents = self._tool.delete_lines(indices)
-            self._view.set_block_contents(contents.bead_features, contents.curve_sections)
+            self._view.set_curve_sections(contents.curve_sections)
             self._selection_changed()
 
         self._guard("delete from selection", delete)
 
     def on_apply(self) -> int:
-        """Nonzero keeps the dialog open. OK runs this too."""
+        """Nonzero keeps the dialog open. OK runs this too. After creating, the curve block is emptied: its curves now
+        carry beads, and Apply again would be refused."""
         result = self._tool.apply(self._controls())
         self._messenger.show_result(result, result.value)
         if not result.ok:
             return 1
+        if not self._tool.is_editing:
+            self._view.clear_selection()
         self._selection_changed()  # the part was read again
         return 0
 
@@ -204,8 +220,7 @@ class BeadPresenter:
         )
 
     def _selection_changed(self) -> None:
-        view = self._view
-        self._render(self._tool.selection_changed(view.curve_objects(), view.feature_objects(), self._controls()))
+        self._render(self._tool.selection_changed(self._view.curve_objects(), self._controls()))
 
     def _render(self, bead_view: BeadView, *, notify: bool = True) -> None:
         view, controls = self._view, bead_view.controls
