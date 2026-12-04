@@ -89,6 +89,9 @@ class FakeTool:
         self.calls.append(("apply", controls))
         return self.apply_result
 
+    def discard_previews(self):
+        self.calls.append(("discard_previews",))
+
     def close(self):
         self.closed = True
 
@@ -103,6 +106,7 @@ class FakeView:
         self.tree: list | None = None
         self.tree_builds = 0
         self.checked: list = []
+        self.verified: list = []
         self.lines: list[str] = []
         self.summary = ""
         self.preview_values = None
@@ -141,6 +145,9 @@ class FakeView:
 
     def check_spec(self, picked):
         self.checked.append(picked)
+
+    def verify_checks(self, picked, when):
+        self.verified.append((picked, when))
 
     def set_selection_lines(self, lines):
         self.lines = list(lines)
@@ -294,6 +301,25 @@ def test_apply_shows_the_librarys_message_clears_the_created_curves_and_rereads(
     assert tool.calls[-1][:2] == ("selection_changed", ())
 
 
+def test_a_failure_redrawing_after_a_successful_apply_does_not_report_the_apply_as_failed():
+    tool = FakeTool()
+    p, _, _, messenger = started(tool)
+    tool.fail_next = True  # the re-read after Apply raises; the beads are already committed
+
+    assert p.on_apply() == 0
+    assert messenger.shown[-1][0].ok
+
+
+def test_a_spec_click_checks_the_tree_after_the_preview_and_the_next_callback_checks_it_again():
+    p, _, view, _ = started()
+
+    p.on_spec_checked(B)
+    assert view.verified[-1] == (B, "end of the SPEC click")
+
+    p.on_controls_changed()
+    assert (B, "before [direction / preview]") in view.verified
+
+
 def test_creating_opens_the_tool_with_no_edited_bead_and_an_untouched_curve_block():
     _, tool, view, _ = started()
 
@@ -336,6 +362,19 @@ def test_a_failing_gesture_redraws_from_the_last_view():
     p.on_selection_changed()
 
     assert view.tree_builds == builds + 1  # the tree is rebuilt, not left empty
+
+
+def test_a_failing_gesture_takes_the_previews_down_before_redrawing():
+    tool = FakeTool()
+    p, _, view, _ = started(tool)
+    view.preview = True
+    tool.fail_next = True
+
+    p.on_spec_checked(A)
+
+    assert ("discard_previews",) in tool.calls
+    # The redraw shows the state before the click, with no row checked, and no preview for A is left up.
+    assert view.tree is not None and all(r.state == UNCHECKED for r in view.tree)
 
 
 def test_a_failed_open_is_shown_with_its_error_and_nothing_is_made_up():

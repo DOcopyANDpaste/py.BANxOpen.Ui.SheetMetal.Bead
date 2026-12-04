@@ -42,6 +42,7 @@ class Tool(Protocol):
     def controls_changed(self, controls: BeadControls, *, bead_spec_changed: bool = False) -> BeadView: ...
     def delete_lines(self, indices: Sequence[int]) -> BlockContents: ...
     def apply(self, controls: BeadControls) -> OperationResult[str]: ...
+    def discard_previews(self) -> None: ...
     def close(self) -> None: ...
 
 
@@ -59,6 +60,7 @@ class View(Protocol):
     def clear_selection(self) -> None: ...
     def show_specs(self, columns: Sequence[Column], rows: Sequence[TreeRow[BeadSpecRow]]) -> None: ...
     def check_spec(self, picked: BeadSpecRow | None) -> None: ...
+    def verify_checks(self, picked: BeadSpecRow | None, when: str) -> None: ...
     def set_selection_lines(self, lines: Sequence[str]) -> None: ...
     def set_preference_summary(self, text: str) -> None: ...
     def set_spec_preview(self, preview: SpecPreview | None) -> None: ...
@@ -186,6 +188,8 @@ class BeadPresenter:
             self._view.check_spec(self._picked)
             if row is not None:
                 self._render(self._tool.controls_changed(self._controls()))
+            # The preview is built inside this tree callback; see whether the check survived it.
+            self._view.verify_checks(self._picked, "end of the SPEC click")
 
         self._guard("SPEC tree check", check)
 
@@ -203,7 +207,8 @@ class BeadPresenter:
 
     def on_apply(self) -> int:
         """Nonzero keeps the dialog open. OK runs this too. After creating, the curve block is emptied: its curves now
-        carry beads, and Apply again would be refused."""
+        carry beads, and Apply again would be refused. The beads are committed by then, so a failure redrawing the
+        dialog afterwards is logged and redrawn from, never reported as a failed Apply."""
         if self._open_error is not None:
             self._report_open_failure()
             return 1
@@ -211,9 +216,13 @@ class BeadPresenter:
         self._messenger.show_result(result, result.value)
         if not result.ok:
             return 1
-        if not self._tool.is_editing:
-            self._view.clear_selection()
-        self._selection_changed()  # the part was read again
+
+        def refresh() -> None:
+            if not self._tool.is_editing:
+                self._view.clear_selection()
+            self._selection_changed()  # the part was read again
+
+        self._guard("refresh after Apply", refresh)
         return 0
 
     def on_close(self) -> None:
@@ -264,6 +273,9 @@ class BeadPresenter:
             _log.warning("[%s] skipped: the dialog could not read the part on open (%s).", what, self._open_error)
             return None
         try:
+            if self._shown:
+                # Whether the SPEC check the last callback wrote is still shown (NX can reset it after a callback).
+                self._view.verify_checks(self._picked, f"before [{what}]")
             action()
         except Exception as ex:  # noqa: BLE001  (boundary: an NX callback; the dialog recovers instead of going dead)
             _log.exception("[%s] failed; the dialog is being redrawn from its last state. Please report this.", what)
@@ -277,8 +289,14 @@ class BeadPresenter:
         )
 
     def _recover(self) -> None:
+        """The previews go first: the failed gesture may have built them for a pick the redraw is about to undo. With
+        no last view the open failed, and nothing was previewed or may run against the unread part."""
         if self._last is None:
             return
+        try:
+            self._tool.discard_previews()
+        except Exception:  # noqa: BLE001
+            _log.exception("Taking the bead previews down after an error failed.")
         try:
             self._tree = None
             self._render(self._last, notify=False)

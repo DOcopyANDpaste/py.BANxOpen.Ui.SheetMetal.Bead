@@ -10,6 +10,7 @@ changed through Edit with Rollback."""
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -85,11 +86,17 @@ class BeadDialogView:
             _try("list_SelectedObjects delete handler", lambda: selection_list.SetDeleteHandler(_guarded(on_delete, 0)))
         specs = self._specs
         if specs is not None and self._tree is not None:
+
+            def on_state_change(_tree: Any, node: Any, state: int) -> None:
+                row = specs.resolve(node)
+                _log.debug(
+                    "SPEC tree: state icon clicked on %s; NX passed state %s.", row.spec_id if row else "no row", state
+                )
+                presenter.on_spec_checked(row)
+
             # Tree events do not route through update_cb. The handler fires on a click of the state icon, not on
             # SetState.
-            self._tree.SetOnStateChangeHandler(
-                _guarded(lambda _tree, node, _state: presenter.on_spec_checked(specs.resolve(node)), None)
-            )
+            self._tree.SetOnStateChangeHandler(_guarded(on_state_change, None))
 
     def _hide_obsolete_feature_block(self) -> None:
         """Until BLOCKUI_BEAD.dlx loses `selection0`. Looked up directly: once it is gone, its absence is expected."""
@@ -167,9 +174,38 @@ class BeadDialogView:
         if specs.is_stale():
             _log.warning("The bead SPEC tree no longer held its rows (e.g. after a cancelled sketch); rebuilding it.")
             if self._last_specs is not None:
-                self.show_specs(*self._last_specs)
+                # With the pick as it is now: the rows were last shown with an older one.
+                columns, rows = self._last_specs
+                self.show_specs(
+                    columns,
+                    [
+                        dataclasses.replace(r, state=_state_for(r.value, picked)) if r.state is not None else r
+                        for r in rows
+                    ],
+                )
             return
-        specs.set_states(lambda row: CHECKED if same_spec(row, picked) else UNCHECKED)
+        specs.set_states(lambda row: _state_for(row, picked))
+
+    def verify_checks(self, picked: BeadSpecRow | None, when: str) -> None:
+        """Reads back what the SPEC tree shows. A row that does not show what was written is a warning naming `when`:
+        that is how a check lost after a callback shows up in the syslog."""
+        specs = self._specs
+        if not self._shown or specs is None or specs.is_stale():
+            return
+        wrong = [
+            f"{row.spec_id} shows {state}, expected {expected}"
+            for row, state in specs.read_states()
+            if state != (expected := _state_for(row, picked))
+        ]
+        if wrong:
+            _log.warning(
+                "SPEC tree (%s): the checks NX shows are not the pick %s: %s.",
+                when,
+                picked.spec_id if picked else "(none)",
+                "; ".join(wrong),
+            )
+        else:
+            _log.debug("SPEC tree (%s): shows the pick %s.", when, picked.spec_id if picked else "(none)")
 
     # ---- Read-only values ----
 
@@ -213,6 +249,10 @@ class BeadDialogView:
         if block is None:
             _log.warning("Dialog block '%s' is missing; the features that use it are off.", block_id)
         return block
+
+
+def _state_for(row: BeadSpecRow | None, picked: BeadSpecRow | None) -> int:
+    return CHECKED if same_spec(row, picked) else UNCHECKED
 
 
 def _try(what: str, action: Callable[[], object]) -> None:
