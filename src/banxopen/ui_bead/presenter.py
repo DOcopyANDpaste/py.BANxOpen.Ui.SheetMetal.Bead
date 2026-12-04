@@ -18,6 +18,9 @@ from banxopen.ui_bead.text import UiText
 
 _log = logging.getLogger(__name__)
 
+OPEN_FAILED = "BEAD_DIALOG_OPEN_FAILED"
+"""The error code when the dialog could not read the part on open (a coding or deployment error, not a user one)."""
+
 Column = tuple[int, str, int]
 Direction = tuple[tuple[float, float, float], tuple[float, float, float]]
 
@@ -120,6 +123,8 @@ class BeadPresenter:
         self._last: BeadView | None = None
         self._tree: tuple[tuple[BeadSpecRow, ...], frozenset[BeadSpecRow]] | None = None
         self._info: str | None = None
+        self._open_error: str | None = None
+        """Why the part could not be read on open. The dialog then shows that, and nothing it would have to make up."""
 
     # ---- Dialog callbacks ----
 
@@ -133,13 +138,18 @@ class BeadPresenter:
             if self._tool.is_editing:
                 self._view.set_curve_sections(self._tool.initial_curve_sections())
 
-        self._guard("initialize", open_tool)
+        self._open_error = None
+        failure = self._guard("initialize", open_tool)
+        self._open_error = f"{type(failure).__name__}: {failure}" if failure is not None else None
         self._info = self._last.info if self._last is not None else None
 
     def on_shown(self) -> None:
         self._view.mark_shown()
         self._shown = True
         self._tree = None  # a Reset rebuilds the dialog, and the tree comes back empty
+        if self._open_error is not None:
+            self._report_open_failure()
+            return
         self._guard("dialog shown", self._selection_changed)
         info, self._info = self._info, None
         if info:
@@ -194,6 +204,9 @@ class BeadPresenter:
     def on_apply(self) -> int:
         """Nonzero keeps the dialog open. OK runs this too. After creating, the curve block is emptied: its curves now
         carry beads, and Apply again would be refused."""
+        if self._open_error is not None:
+            self._report_open_failure()
+            return 1
         result = self._tool.apply(self._controls())
         self._messenger.show_result(result, result.value)
         if not result.ok:
@@ -243,14 +256,25 @@ class BeadPresenter:
         if notify and bead_view.info:
             self._messenger.show_result(OperationResult.success(), bead_view.info)
 
-    def _guard(self, what: str, action: Callable[[], None]) -> None:
+    def _guard(self, what: str, action: Callable[[], None]) -> Exception | None:
         """An error is logged in full and the dialog redrawn from the last view: one failure half-way through a refresh
-        must not leave the SPEC tree empty or out of step with what Apply would build."""
+        must not leave the SPEC tree empty or out of step with what Apply would build. Returns the error, if any.
+        Nothing runs once the open failed: the part was never read, so every view would be made up."""
+        if self._open_error is not None:
+            _log.warning("[%s] skipped: the dialog could not read the part on open (%s).", what, self._open_error)
+            return None
         try:
             action()
-        except Exception:  # noqa: BLE001  (boundary: an NX callback; the dialog recovers instead of going dead)
+        except Exception as ex:  # noqa: BLE001  (boundary: an NX callback; the dialog recovers instead of going dead)
             _log.exception("[%s] failed; the dialog is being redrawn from its last state. Please report this.", what)
             self._recover()
+            return ex
+        return None
+
+    def _report_open_failure(self) -> None:
+        self._messenger.show_result(
+            OperationResult.fail(OPEN_FAILED, self._text.open_failed(self._open_error or "")), None
+        )
 
     def _recover(self) -> None:
         if self._last is None:

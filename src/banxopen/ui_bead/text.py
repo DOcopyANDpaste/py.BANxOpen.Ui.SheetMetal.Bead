@@ -18,6 +18,12 @@ class UiText:
     select_curves = "Select Curves or Sketch"
     select_curves_tip = "Each connected chain of curves becomes one bead; draw a sketch on the fly if needed"
 
+    def open_failed(self, detail: str) -> str:
+        return (
+            "The Bead dialog could not read this part, so it shows nothing and cannot Apply. Close it and report this "
+            f"(the syslog has the full traceback).\n\nDetails: {detail}"
+        )
+
     column_spec = "SPEC"
     column_radius = "R"
     column_width = "W"

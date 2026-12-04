@@ -338,6 +338,24 @@ def test_a_failing_gesture_redraws_from_the_last_view():
     assert view.tree_builds == builds + 1  # the tree is rebuilt, not left empty
 
 
+def test_a_failed_open_is_shown_with_its_error_and_nothing_is_made_up():
+    tool, view, messenger = FakeTool(), FakeView(), FakeMessenger()
+    tool.fail_next = True  # open raises, as an AttributeError from a half-synced library did in NX
+    p = BeadPresenter(tool, view, messenger)
+
+    p.on_initialize()
+    p.on_shown()
+    p.on_selection_changed()
+
+    assert [c[0] for c in tool.calls] == ["open"]  # nothing ran against the unread part
+    assert view.summary == "" and view.tree is None  # no made-up "preferences could not be read" view
+    result, _ = messenger.shown[-1]
+    assert not result.ok and result.error_code == "BEAD_DIALOG_OPEN_FAILED"
+    assert "RuntimeError: boom" in (result.message or "")
+    assert p.on_apply() == 1
+    assert ("apply",) not in [c[:1] for c in tool.calls]
+
+
 def test_close_takes_the_preview_down():
     p, tool, _, _ = started()
 
