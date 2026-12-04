@@ -6,10 +6,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from banxopen.bead.presenter import Tool, View
+    from banxopen.bead.session import BeadTool
+    from banxopen.bead.view import BeadDialogView
     from banxopen.foundation.ui import Messenger, NxMessenger
-    from banxopen.sheetmetal.nx import BeadTool
-    from banxopen.ui_bead.presenter import Tool, View
-    from banxopen.ui_bead.view import BeadDialogView
 
     def _tool(tool: BeadTool) -> Tool:
         return tool

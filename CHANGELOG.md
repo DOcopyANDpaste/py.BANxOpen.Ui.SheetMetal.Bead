@@ -1,6 +1,19 @@
 # Changelog
 
-## [Unreleased]
+## [2.0.0] - Unreleased
+
+### Changed
+- **The tool owns its code.** Package `banxopen.ui_bead` is now `banxopen.bead` (distribution `banxopen-bead`), and the code only this tool uses moved here from BANxOpen.SheetMetal (which becomes 2.0.0): the dialog's decisions (`logic.py`), its NX session and Apply (`session.py`), the preview (`preview.py`), the BA Bead's building and core library callbacks (`feature.py`), the UF calls (`uf.py`), and its messages (`text.BeadText`, 71 messages that were `SheetMetalText`). Needs `banxopen-sheetmetal>=2.0.0,<3`.
+- `application/BeadCore.py` imports `banxopen.bead.feature` only.
+
+### Fixed
+- **The BA Bead's core library could not load in NX 2606, so a BA Bead was committed with no bead in it.**
+  - It imported `NXOpen.Features.SheetMetal`. That namespace has no .pyd of its own (it lives inside NXOpen_Features.pyd), and importing it fails in the interpreter NX starts for a core library. The builder's enum types are now taken from the builder (`type(builder).HeightSideOptions`), and nothing imports that namespace.
+  - It also imported `format_short` from `banxopen.sheetmetal`, which did not export it. SheetMetal 2.0.0 does.
+  - `tests/test_imports.py` imports every module under Foundation's `fake_nxopen`, which refuses a namespace with no .pyd, so both are caught without NX. Import-linter keeps `feature.py` from importing the dialog, the session, the preview or the services.
+- **Apply reported "created" for a BA Bead with no bead in it.** It now checks that the committed custom feature owns its native Bead. If it does not, Apply fails with `bead_not_built` and its undo takes the custom feature back.
+
+## [Unreleased before 2.0.0]
 
 ### Added
 - **The dialog is the BA Bead custom feature's UI.** Each bead is now an NX custom feature, BA Bead (BANxOpen.SheetMetal). It shows as one `<SPEC>_BA Bead(n)` node and is changed with Edit with Rollback, which opens this dialog in Edit mode on that bead: its curves (a copy, so Cancel changes nothing), SPEC radio and row pre-filled.

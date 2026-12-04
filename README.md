@@ -1,40 +1,56 @@
-# BANxOpen.Ui.SheetMetal.Bead (Python)
+# BANxOpen.Ui.SheetMetal.Bead (Python): the Bead tool
 
 The NX Block UI dialog that builds beads to a bead SPEC. Each bead is a **BA Bead** NX custom feature: one node in the
 Part Navigator, changed with **Edit with Rollback**, which reopens this dialog on it. It is the Python port of the C#
 `BANxOpen.Ui.SheetMetal.Bead` for NX 2606 (Designcenter), whose embedded Python is CPython 3.12.
 
-Every decision is the library's: `BeadTool` in [BANxOpen.SheetMetal](https://github.com/DOcopyANDpaste/py.BANxOpen.SheetMetal) decides:
-- which SPECs are offered;
-- what blocks Apply, and the warnings;
-- the pre-fill from selected beads;
-- the selection list and the preferences label;
-- how beads are built, named, stamped and given their requirement.
-
-This repo reads the blocks into `BeadControls`, calls one `BeadTool` gesture, and draws the `BeadView` it returns.
+The tool owns all of its code: the dialog, its decisions, the selection, the preview, Apply, and the BA Bead's
+update code. What every tool must judge alike comes from [BANxOpen.SheetMetal](https://github.com/DOcopyANDpaste/py.BANxOpen.SheetMetal):
+the SPEC rules, the Material Table and preferences, the requirements, and what a BA Bead *is*
+(`banxopen.sheetmetal.nx_beads`). A shared rule change reaches this tool by installing the new SheetMetal; a change
+to this dialog touches nothing shared.
 
 ## Layout
 
-| File | Role | NX |
+One flat package, `banxopen.bead`. The one boundary that matters is NX-free (unit-tested) versus NX (smoke-tested).
+
+| Module | Role | NX |
 |---|---|---|
+| `logic.py` | Every decision: which SPECs are offered, the pre-fill, what blocks Apply, the warnings, the selection list, the preferences label (`BeadToolLogic` → `BeadView`) | no |
 | `presenter.py` | Blocks → `BeadControls` → one `BeadTool` gesture → render the `BeadView`; owns the checked SPEC row | no |
-| `text.py` | The block labels and the SPEC tree's columns (`UiText`) | no |
-| `view.py` | Every block ID and block read and write; the SPEC checkbox tree; the list's delete button | yes |
-| `dialog.py` | Subclass of the generated dialog: each callback is one delegation | yes |
-| `entry.py`, `application/Bead.py` | Wiring, and the three-line file NX runs: the menu entry and the custom feature's UI library (Edit with Rollback) | yes |
-| `application/BeadCore.py` | The custom feature's core library: registers the BA Bead's update callbacks when NX loads it | yes |
+| `text.py` | Everything the tool says: the block labels and columns (`UiText`) and its messages (`BeadText`) | no |
+| `session.py` | The dialog's NX gestures (`BeadTool`): reads the part and the selection, splits it into chains, places the direction arrow, and on Apply creates or edits the BA Bead, its SPEC expressions, name, stamp and requirement | yes |
+| `preview.py` | NX's own preview of each bead, committing nothing | yes |
+| `feature.py` | The BA Bead's NX building and its core library callbacks. Thin imports: NX loads it in an interpreter of its own (see below) | yes |
+| `uf.py` | Every `NXOpen.UF` call, with the class that owns it in Python | yes |
+| `view.py`, `dialog.py`, `bead_generated.py` | The Block UI blocks, the dialog's callbacks, and the Styler's output (never edited) | yes |
+| `entry.py`, `application/Bead.py` | The file NX runs: the menu entry and the custom feature's UI library (Edit with Rollback) | yes |
+| `application/BeadCore.py` | The custom feature's core library: imports `banxopen.bead.feature` only, registers the update callbacks | yes |
 | `application/CustomFeatureConfiguration.xml` | Declares the BA Bead custom feature to NX (read at NX startup) | yes |
-| `bead_generated.py` | The Styler's output. Never edited | yes |
 
 [docs/bead-dialog-blocks.md](docs/bead-dialog-blocks.md) has the block roster and what each block does, the
 read-only Sheet Metal Preferences, the requirements written on Apply, and the checkbox tree.
 
+### The core library's interpreter
+
+NX loads `BeadCore.py` in a Python interpreter of its own, the first time a part needs the BA Bead class (on the first
+Apply, or when a part with BA Beads opens). Two consequences, both enforced:
+- `feature.py` imports only NXOpen, Foundation's custom-feature helpers, `banxopen.sheetmetal.nx_beads` and this
+  tool's `text` and `uf`: never the dialog, the session, the preview or the sheet metal services (import-linter).
+- It never imports an NXOpen namespace that has no .pyd of its own. `NXOpen.Features.SheetMetal` lives inside
+  NXOpen_Features.pyd: importing it works in the dialog's interpreter and fails in this one, which is how the first
+  BA Bead was committed with no bead in it. Its types are taken from the builder (`type(builder).HeightSideOptions`).
+  `tests/test_imports.py` imports every module under `banxopen.foundation.testing.fake_nxopen`, which refuses such a
+  namespace, so this is caught without NX.
+
+If BeadCore does not run, Apply now fails ("the BA Bead's update code did not run") and its undo takes the custom
+feature back, instead of reporting a bead that has nothing in it.
+
 ## Changing messages
 
-Everything the dialog says, apart from its block labels and column titles, is `SheetMetalText` (BANxOpen.SheetMetal).
-That covers the selection lines, the preferences label, why Apply is blocked, the warnings, the "no SPEC matches"
-message and the Apply message. The Material Assignment dialog shares that wording. Message box titles and the
-unexpected-error text are `NxDialogText` (BANxOpen.Foundation).
+Everything the tool says is `text.py` (`UiText`, `BeadText`). Messages about the shared rules (a SPEC not allowed on a
+grade, the Material Table, requirements) are `SheetMetalText` (BANxOpen.SheetMetal), so every tool says those alike.
+Message box titles and the unexpected-error text are `NxDialogText` (BANxOpen.Foundation).
 
 ## Running in NX
 
@@ -45,6 +61,8 @@ unexpected-error text are `NxDialogText` (BANxOpen.Foundation).
    change one. With `BANXOPEN_DEV=1` the packages are reloaded on every dialog run; the BA Bead's update code
    (`BeadCore.py`) keeps what it was loaded with until NX restarts.
 3. Take the spike folder (`spike\custom_feature`) off the custom directories list, if it is still on it.
+4. Run `scripts\smoke_bead.py` (Alt+F8) on a part with a BA Bead: step [3] shows whether each BA Bead owns its native
+   Bead. One that shows MISSING was built while BeadCore could not load: delete it.
 
 `bead_generated.py` was transcribed from the C# Styler output, not generated. Regenerate it from
 `BLOCKUI_BEAD.dlx` with the Styler's Python language, rename it, and overwrite it.

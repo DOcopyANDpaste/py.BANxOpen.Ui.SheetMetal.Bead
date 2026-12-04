@@ -1,0 +1,72 @@
+"""The BA Bead's NX building, run under the NXOpen stand-in with plain fake NX objects: the parts that decide something
+without needing a live part. The rest is checked in NX by scripts/smoke_bead.py."""
+
+from __future__ import annotations
+
+import importlib
+from types import SimpleNamespace
+from typing import Any
+
+from banxopen.foundation import OperationResult
+from banxopen.foundation.testing import fake_nxopen
+
+
+class _Options:
+    SectionNormalSide = "normal side"
+    SectionReverseNormalSide = "reverse side"
+
+
+class _FakeBeadBuilder:
+    """Stands in for NXOpen.Features.SheetMetal.BeadBuilder: the enum classes hang off the builder's type."""
+
+    HeightSideOptions = _Options
+
+    def __init__(self, validity: int = 0) -> None:
+        self._validity = validity
+
+    def ValidateBuilderData(self) -> int:  # noqa: N802  (NX's name)
+        return self._validity
+
+
+def _uf_session(messages: dict[int, str]) -> Any:
+    return SimpleNamespace(Uf=SimpleNamespace(GetFailMessage=lambda code: messages[code]))
+
+
+def test_the_height_side_comes_from_the_builders_own_type():
+    with fake_nxopen():
+        feature = importlib.import_module("banxopen.bead.feature")
+        builder = _FakeBeadBuilder()
+        assert feature.height_side(builder, flipped=False) == "normal side"
+        assert feature.height_side(builder, flipped=True) == "reverse side"
+
+
+def test_a_builder_nx_rejects_says_why_through_the_uf_fail_message():
+    with fake_nxopen():
+        feature = importlib.import_module("banxopen.bead.feature")
+        assert feature.validation_problem(_uf_session({}), _FakeBeadBuilder(0)) is None
+        problem = feature.validation_problem(_uf_session({42: "Section is empty"}), _FakeBeadBuilder(42))
+        assert problem == "NX rejected the bead builder data (code 42): Section is empty"
+
+
+def _committed_feature(owns_a_bead: bool) -> Any:
+    bead = SimpleNamespace(Name="BANxOpenBead")
+    constructions = [SimpleNamespace(GetFeature=lambda: bead)] if owns_a_bead else []
+    return SimpleNamespace(
+        JournalIdentifier="BA Bead(5)",
+        GetFeatureErrorMessages=lambda: [],
+        GetConstructionFeatures=lambda: constructions,
+    )
+
+
+def test_apply_fails_a_ba_bead_committed_without_its_native_bead():
+    """What happened in NX 2606 when BeadCore could not load: NX committed the custom feature with nothing in it."""
+    with fake_nxopen():
+        session = importlib.import_module("banxopen.bead.session")
+        text = importlib.import_module("banxopen.bead.text").BeadText.DEFAULT
+        service = session.BeadCustomFeatureService(SimpleNamespace(), SimpleNamespace(), text)
+
+        empty = service._checked(OperationResult.success(_committed_feature(owns_a_bead=False)))
+        assert not empty.ok and empty.message == text.bead_not_built
+
+        built = _committed_feature(owns_a_bead=True)
+        assert service._checked(OperationResult.success(built)).value is built

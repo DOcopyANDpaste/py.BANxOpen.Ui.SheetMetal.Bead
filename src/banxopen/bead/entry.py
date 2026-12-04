@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import NXOpen
 
+from banxopen.bead.dialog import TITLE, BeadDialog
+from banxopen.bead.feature import edited_bead
 from banxopen.foundation import CustomFeatureError
 from banxopen.foundation.nx import NxDialogText, NxSessionContext, install_nx_logging
 from banxopen.foundation.ui import NxMessenger, launch_dialog
-from banxopen.sheetmetal.nx import SheetMetalServices, edited_bead
-from banxopen.ui_bead.dialog import TITLE, BeadDialog
+from banxopen.sheetmetal.nx import SheetMetalServices
 
 
 def main() -> None:

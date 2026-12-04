@@ -18,11 +18,12 @@ from typing import Any
 import NXOpen
 import NXOpen.BlockStyler
 
+from banxopen.bead.logic import SpecPreview
+from banxopen.bead.presenter import BeadPresenter, Column, Direction, same_spec
+from banxopen.bead.text import UiText
 from banxopen.foundation.nx import NxDialogText
 from banxopen.foundation.ui import CHECKED, UNCHECKED, NxMessenger, TreeBinding, TreeRow, TreeUnavailableError
-from banxopen.sheetmetal import BeadSpecRow, SpecPreview
-from banxopen.ui_bead.presenter import BeadPresenter, Column, Direction, same_spec
-from banxopen.ui_bead.text import UiText
+from banxopen.sheetmetal import BeadSpecRow
 
 _log = logging.getLogger(__name__)
 

@@ -11,10 +11,11 @@ import logging
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
+from banxopen.bead.logic import BeadControls, BeadView, SpecPreview
+from banxopen.bead.text import UiText
 from banxopen.foundation import OperationResult
 from banxopen.foundation.ui import CHECKED, UNCHECKED, Messenger, TreeRow
-from banxopen.sheetmetal import BeadControls, BeadSpecRow, BeadView, SpecPreview, format_thickness
-from banxopen.ui_bead.text import UiText
+from banxopen.sheetmetal import BeadSpecRow, format_thickness
 
 _log = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ class BlockContents(Protocol):
 
 
 class Tool(Protocol):
-    """What the dialog uses of `banxopen.sheetmetal.nx.BeadTool`. Selection objects and the edited bead are opaque
+    """What the dialog uses of `banxopen.bead.session.BeadTool`. Selection objects and the edited bead are opaque
     here."""
 
     def open(self, controls: BeadControls, edited: Any = None) -> BeadView: ...

@@ -10,13 +10,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from banxopen.bead import view as blocks
+from banxopen.bead.bead_generated import BLOCKUI_BEAD
+from banxopen.bead.presenter import BeadPresenter
+from banxopen.bead.session import BeadTool
+from banxopen.bead.text import UiText
+from banxopen.bead.view import BeadDialogView
 from banxopen.foundation.ui import NxMessenger, ui_callback
-from banxopen.sheetmetal.nx import BeadTool, SheetMetalServices
-from banxopen.ui_bead import view as blocks
-from banxopen.ui_bead.bead_generated import BLOCKUI_BEAD
-from banxopen.ui_bead.presenter import BeadPresenter
-from banxopen.ui_bead.text import UiText
-from banxopen.ui_bead.view import BeadDialogView
+from banxopen.sheetmetal.nx import SheetMetalServices
 
 if TYPE_CHECKING:
     import NXOpen.Features

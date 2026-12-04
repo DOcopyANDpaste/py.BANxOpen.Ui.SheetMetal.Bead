@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from banxopen.bead.logic import BeadControls, BeadView, SpecPreview
+from banxopen.bead.presenter import BeadPresenter, same_spec, spec_rows
 from banxopen.foundation import OperationResult
 from banxopen.foundation.ui import CHECKED, UNCHECKED
-from banxopen.sheetmetal import BeadControls, BeadSpecRow, BeadView, SpecPreview
-from banxopen.ui_bead.presenter import BeadPresenter, same_spec, spec_rows
+from banxopen.sheetmetal import BeadSpecRow
 
 
 def spec(spec_id: str, thickness: float = 0.02, workbook: str = "B1005010") -> BeadSpecRow:
