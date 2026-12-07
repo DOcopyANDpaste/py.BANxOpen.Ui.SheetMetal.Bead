@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPIKE: a custom feature that owns one native sheet metal Bead as a construction feature.
+     Check 1b: set IsWithoutBody="false", restart NX, and repeat the checklist on a NEW part. -->
+<CustomFeatureLib
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:noNamespaceSchemaLocation="CustomFeatureConfiguration_schema.xsd">
+    <CustomFeature
+    FeatureClass="BANxOpen.CustomFeature.SpikeBead"
+    FeatureName="Spike Bead"
+    FeatureLibrary="SpikeBeadCore"
+    FeatureUILibrary="SpikeBeadUI"
+    IsWithoutBody="true"/>
+</CustomFeatureLib>

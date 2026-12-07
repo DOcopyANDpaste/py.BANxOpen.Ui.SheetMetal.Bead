@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from banxopen.bead.logic import BeadControls, BeadView, SpecPreview
+from banxopen.bead.presenter import BeadPresenter, same_spec, spec_rows
 from banxopen.foundation import OperationResult
 from banxopen.foundation.ui import CHECKED, UNCHECKED
-from banxopen.sheetmetal import BeadControls, BeadSpecRow, BeadView, SpecPreview
-from banxopen.ui_bead.presenter import BeadPresenter, same_spec, spec_rows
+from banxopen.sheetmetal import BeadSpecRow
 
 
 def spec(spec_id: str, thickness: float = 0.02, workbook: str = "B1005010") -> BeadSpecRow:
@@ -39,7 +40,6 @@ def bead_view(controls: BeadControls, *rows: BeadSpecRow, info=None, kept=frozen
 
 @dataclass
 class Contents:
-    bead_features: tuple
     curve_sections: tuple
 
 
@@ -52,6 +52,7 @@ class FakeTool:
         self.apply_result: OperationResult[str] = OperationResult.success("Bead(s) created/updated.")
         self.closed = False
         self.fail_next = False
+        self.edited = None
 
     def _view(self, controls, info=None):
         if self.fail_next:
@@ -61,12 +62,20 @@ class FakeTool:
             controls = replace(controls, picked_spec=self.prefill, bead_spec="B1005010")
         return bead_view(controls, *self.rows, info=info)
 
-    def open(self, controls):
-        self.calls.append(("open", controls))
+    def open(self, controls, edited=None):
+        self.calls.append(("open", controls, edited))
+        self.edited = edited
         return self._view(controls, self.open_info)
 
-    def selection_changed(self, curve_block_objects, feature_block_objects, controls):
-        self.calls.append(("selection_changed", tuple(curve_block_objects), tuple(feature_block_objects), controls))
+    @property
+    def is_editing(self):
+        return self.edited is not None
+
+    def initial_curve_sections(self):
+        return (f"copy of {self.edited}",) if self.edited is not None else ()
+
+    def selection_changed(self, curve_block_objects, controls):
+        self.calls.append(("selection_changed", tuple(curve_block_objects), controls))
         return self._view(controls)
 
     def controls_changed(self, controls, *, bead_spec_changed=False):
@@ -75,11 +84,14 @@ class FakeTool:
 
     def delete_lines(self, indices):
         self.calls.append(("delete_lines", tuple(indices)))
-        return Contents(("feature",), ("section",))
+        return Contents(("section",))
 
     def apply(self, controls):
         self.calls.append(("apply", controls))
         return self.apply_result
+
+    def discard_previews(self):
+        self.calls.append(("discard_previews",))
 
     def close(self):
         self.closed = True
@@ -92,10 +104,10 @@ class FakeView:
         self.flip = False
         self.preview = False
         self.curves = ["c1"]
-        self.features: list = []
         self.tree: list | None = None
         self.tree_builds = 0
         self.checked: list = []
+        self.verified: list = []
         self.lines: list[str] = []
         self.summary = ""
         self.preview_values = None
@@ -116,20 +128,20 @@ class FakeView:
     def flipped(self):
         return self.flip
 
+    def set_flipped(self, flipped):
+        self.flip = flipped
+
     def preview_on(self):
         return self.preview
 
     def curve_objects(self):
         return list(self.curves)
 
-    def feature_objects(self):
-        return list(self.features)
-
-    def set_block_contents(self, features, sections):
-        self.features, self.curves = list(features), list(sections)
+    def set_curve_sections(self, sections):
+        self.curves = list(sections)
 
     def clear_selection(self):
-        self.set_block_contents((), ())
+        self.set_curve_sections(())
 
     def show_specs(self, columns, rows):
         self.tree = list(rows)
@@ -137,6 +149,9 @@ class FakeView:
 
     def check_spec(self, picked):
         self.checked.append(picked)
+
+    def verify_checks(self, picked, when):
+        self.verified.append((picked, when))
 
     def set_selection_lines(self, lines):
         self.lines = list(lines)
@@ -162,9 +177,9 @@ class FakeMessenger:
         return True
 
 
-def started(tool=None):
+def started(tool=None, edited=None):
     tool, view, messenger = tool or FakeTool(), FakeView(), FakeMessenger()
-    presenter = BeadPresenter(tool, view, messenger)
+    presenter = BeadPresenter(tool, view, messenger, edited=edited)
     presenter.on_initialize()
     presenter.on_shown()
     return presenter, tool, view, messenger
@@ -261,32 +276,87 @@ def test_a_new_bead_spec_shows_the_librarys_message():
     assert messenger.shown[-1][1] == "No row matches"
 
 
-def test_deleting_lines_sets_both_blocks_from_the_tool_then_refreshes():
+def test_deleting_lines_sets_the_curve_block_from_the_tool_then_refreshes():
     p, tool, view, _ = started()
 
     p.on_lines_deleted([0])
 
     assert tool.calls[-2] == ("delete_lines", (0,))
-    assert view.features == ["feature"] and view.curves == ["section"]
+    assert view.curves == ["section"]
     assert tool.calls[-1][0] == "selection_changed"
 
 
-def test_clear_empties_both_blocks():
+def test_clear_empties_the_curve_block():
     p, tool, _, _ = started()
 
     p.on_clear()
 
-    assert tool.calls[-1][1:3] == ((), ())
+    assert tool.calls[-1][1] == ()
 
 
-def test_apply_shows_the_librarys_message_and_rereads():
-    p, tool, _, messenger = started()
+def test_apply_shows_the_librarys_message_clears_the_created_curves_and_rereads():
+    p, tool, view, messenger = started()
 
     assert p.on_apply() == 0
 
     result, message = messenger.shown[-1]
     assert result.ok and message == "Bead(s) created/updated."
-    assert tool.calls[-1][0] == "selection_changed"
+    assert view.curves == []  # they carry beads now: Apply again would be refused
+    assert tool.calls[-1][:2] == ("selection_changed", ())
+
+
+def test_a_failure_redrawing_after_a_successful_apply_does_not_report_the_apply_as_failed():
+    tool = FakeTool()
+    p, _, _, messenger = started(tool)
+    tool.fail_next = True  # the re-read after Apply raises; the beads are already committed
+
+    assert p.on_apply() == 0
+    assert messenger.shown[-1][0].ok
+
+
+def test_a_spec_click_checks_the_tree_after_the_preview_and_the_next_callback_checks_it_again():
+    p, _, view, _ = started()
+
+    p.on_spec_checked(B)
+    assert view.verified[-1] == (B, "end of the SPEC click")
+
+    p.on_controls_changed()
+    assert (B, "before [direction / preview]") in view.verified
+
+
+def test_creating_opens_the_tool_with_no_edited_bead_and_an_untouched_curve_block():
+    _, tool, view, _ = started()
+
+    assert tool.calls[0][2] is None
+    assert view.curves == ["c1"]
+
+
+def test_editing_opens_the_tool_on_the_bead_and_seeds_the_curve_block_with_its_curves():
+    _, tool, view, _ = started(edited="BA Bead(3)")
+
+    assert tool.calls[0][2] == "BA Bead(3)"
+    assert view.curves == ["copy of BA Bead(3)"]
+    assert tool.calls[1][:2] == ("selection_changed", ("copy of BA Bead(3)",))
+
+
+def test_a_flip_the_library_restores_is_written_to_the_direction_block():
+    tool = FakeTool()
+    p, _, view, _ = started(tool)
+    original = tool._view
+    tool._view = lambda controls, info=None: original(replace(controls, flipped=True), info)
+
+    p.on_controls_changed()
+
+    assert view.flip is True
+
+
+def test_an_edit_apply_keeps_the_curves():
+    p, tool, view, _ = started(edited="BA Bead(3)")
+
+    assert p.on_apply() == 0
+
+    assert view.curves == ["copy of BA Bead(3)"]
+    assert tool.calls[-1][:2] == ("selection_changed", ("copy of BA Bead(3)",))
 
 
 def test_a_blocked_apply_keeps_the_dialog_open_with_the_librarys_reason():
@@ -307,6 +377,37 @@ def test_a_failing_gesture_redraws_from_the_last_view():
     p.on_selection_changed()
 
     assert view.tree_builds == builds + 1  # the tree is rebuilt, not left empty
+
+
+def test_a_failing_gesture_takes_the_previews_down_before_redrawing():
+    tool = FakeTool()
+    p, _, view, _ = started(tool)
+    view.preview = True
+    tool.fail_next = True
+
+    p.on_spec_checked(A)
+
+    assert ("discard_previews",) in tool.calls
+    # The redraw shows the state before the click, with no row checked, and no preview for A is left up.
+    assert view.tree is not None and all(r.state == UNCHECKED for r in view.tree)
+
+
+def test_a_failed_open_is_shown_with_its_error_and_nothing_is_made_up():
+    tool, view, messenger = FakeTool(), FakeView(), FakeMessenger()
+    tool.fail_next = True  # open raises, as an AttributeError from a half-synced library did in NX
+    p = BeadPresenter(tool, view, messenger)
+
+    p.on_initialize()
+    p.on_shown()
+    p.on_selection_changed()
+
+    assert [c[0] for c in tool.calls] == ["open"]  # nothing ran against the unread part
+    assert view.summary == "" and view.tree is None  # no made-up "preferences could not be read" view
+    result, _ = messenger.shown[-1]
+    assert not result.ok and result.error_code == "BEAD_DIALOG_OPEN_FAILED"
+    assert "RuntimeError: boom" in (result.message or "")
+    assert p.on_apply() == 1
+    assert ("apply",) not in [c[:1] for c in tool.calls]
 
 
 def test_close_takes_the_preview_down():

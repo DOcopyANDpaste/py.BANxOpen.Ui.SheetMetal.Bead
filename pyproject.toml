@@ -1,9 +1,9 @@
 [project]
-name = "banxopen-ui-bead"
-description = "BANxOpen Bead: the NX Block UI dialog that builds and updates bead features to a bead SPEC."
+name = "banxopen-bead"
+description = "BANxOpen Bead: the Bead tool. Its dialog builds and edits BA Bead custom features to a bead SPEC."
 dynamic = ["version"]
 requires-python = "==3.12.*"          # must match the NX embedded Python (3.12)
-dependencies = ["banxopen-foundation>=1.1.0", "banxopen-sheetmetal>=1.1.0"]   # Materials comes with SheetMetal
+dependencies = ["banxopen-foundation>=1.1.0", "banxopen-sheetmetal>=2.0.0,<3"]   # Materials comes with SheetMetal
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-cov", "ruff", "pyright", "import-linter", "pre-commit"]
@@ -18,7 +18,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
-path = "src/banxopen/ui_bead/__init__.py"
+path = "src/banxopen/bead/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/banxopen"]
@@ -51,7 +51,7 @@ typeCheckingMode = "standard"
 include = ["src", "tests"]
 venvPath = "."
 venv = ".venv"
-strict = ["src/banxopen/ui_bead/text.py", "src/banxopen/ui_bead/presenter.py"]
+strict = ["src/banxopen/bead/text.py", "src/banxopen/bead/presenter.py", "src/banxopen/bead/logic.py"]
 stubPath = "typings"                  # junction to %UGII_BASE_DIR%\UGOPEN\pythonStubs (see README)
 reportMissingModuleSource = false     # NXOpen has stubs but no source outside NX
 ignore = ["**/*_generated.py"]
@@ -63,17 +63,17 @@ addopts = "-ra --strict-markers"
 markers = ["nx: needs a running NX session (excluded from CI)"]
 
 [tool.coverage.run]
-source = ["banxopen.ui_bead"]
-omit = ["*_generated.py", "*/dialog.py", "*/view.py", "*/entry.py"]
+source = ["banxopen.bead"]
+omit = ["*_generated.py", "*/dialog.py", "*/view.py", "*/entry.py", "*/session.py", "*/preview.py", "*/feature.py", "*/uf.py"]   # NX: smoke_bead.py
 
 [tool.importlinter]
-root_packages = ["banxopen.ui_bead", "banxopen.foundation", "banxopen.materials", "banxopen.sheetmetal"]
+root_packages = ["banxopen.bead", "banxopen.foundation", "banxopen.materials", "banxopen.sheetmetal"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Libraries used only through their public API"
 type = "forbidden"
-source_modules = ["banxopen.ui_bead"]
+source_modules = ["banxopen.bead"]
 forbidden_modules = [
     "banxopen.foundation.core", "banxopen.foundation.model", "banxopen.foundation.nx_adapters",
     "banxopen.materials.core", "banxopen.materials.model", "banxopen.materials.nx_adapters",
@@ -82,8 +82,17 @@ forbidden_modules = [
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
-name = "The dialog's logic is NX-free, so it is tested without NX"
+name = "Decisions, presenter and text are NX-free, so they are tested without NX"
 type = "forbidden"
-source_modules = ["banxopen.ui_bead.text", "banxopen.ui_bead.presenter"]
+source_modules = ["banxopen.bead.logic", "banxopen.bead.text", "banxopen.bead.presenter"]
 forbidden_modules = ["NXOpen"]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "The core library's module stays thin: no dialog, session, preview, services or SPEC loading"
+type = "forbidden"
+source_modules = ["banxopen.bead.feature"]
+forbidden_modules = [
+    "banxopen.bead.session", "banxopen.bead.preview", "banxopen.bead.dialog", "banxopen.bead.presenter",
+    "banxopen.sheetmetal.nx", "banxopen.materials.nx",
+]

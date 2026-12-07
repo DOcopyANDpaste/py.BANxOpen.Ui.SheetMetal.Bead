@@ -1,8 +1,35 @@
 # Changelog
 
-## [Unreleased]
+## [2.0.0] - Unreleased
 
 ### Changed
+- **The tool owns its code.** Package `banxopen.ui_bead` is now `banxopen.bead` (distribution `banxopen-bead`), and the code only this tool uses moved here from BANxOpen.SheetMetal (which becomes 2.0.0): the dialog's decisions (`logic.py`), its NX session and Apply (`session.py`), the preview (`preview.py`), the BA Bead's building and core library callbacks (`feature.py`), the UF calls (`uf.py`), and its messages (`text.BeadText`, 71 messages that were `SheetMetalText`). Needs `banxopen-sheetmetal>=2.0.0,<3`.
+- `application/BeadCore.py` imports `banxopen.bead.feature` only.
+
+### Fixed
+- **Edit with Rollback could not show the bead's curves, and Cancel left the bead failing to update** ("Unable to redefine feature", `Missing section string`). The BA Bead stored a Section built in code, which NX cannot re-evaluate after rolling the model back. It now stores its curves (SheetMetal `CURVES`), so they are read rather than evaluated, as in Siemens' TelescopeMirror. The update code builds the native Bead's own Section from them. In edit mode the curve block gets a Section of ours over those curves; the bead is untouched until Apply writes them back. Delete and recreate BA Beads made before this change.
+- **Edit with Rollback did not remember the bead, and Cancel left it broken** ("Error While Redefining Feature": its Section had no data). Opening the dialog ran the requirement sync, which set and rolled back an undo mark and forced an update while NX held the edit's own undo marks. NX then reported on Cancel that "the undo mark set for this dialog was erased", could not roll back, and left the bead half-edited. The sync also ran before the bead's curves were read, so the curve block came up empty, with no SPEC and no preview. Now, following Siemens' CompositeCurve sample:
+  - In edit mode, opening writes nothing: no requirement sync, no undo mark, no update. Cancel is NX's own rollback.
+  - The curve block starts with the bead's own Section (evaluated first), not a copy. Apply commits it as edited in place.
+  - The SPEC radio, the row and the flip come from the bead itself (its stamp and its `flipped` value), so the dialog opens on the committed bead, preview included. The flip was never restored before.
+- **The BA Bead's core library could not load in NX 2606, so a BA Bead was committed with no bead in it.**
+  - It imported `NXOpen.Features.SheetMetal`. That namespace has no .pyd of its own (it lives inside NXOpen_Features.pyd), and importing it fails in the interpreter NX starts for a core library. The builder's enum types are now taken from the builder (`type(builder).HeightSideOptions`), and nothing imports that namespace.
+  - It also imported `format_short` from `banxopen.sheetmetal`, which did not export it. SheetMetal 2.0.0 does.
+  - `tests/test_imports.py` imports every module under Foundation's `fake_nxopen`, which refuses a namespace with no .pyd, so both are caught without NX. Import-linter keeps `feature.py` from importing the dialog, the session, the preview or the services.
+- **Apply reported "created" for a BA Bead with no bead in it.** It now checks that the committed custom feature owns its native Bead. If it does not, Apply fails with `bead_not_built` and its undo takes the custom feature back.
+
+## [Unreleased before 2.0.0]
+
+### Added
+- **The dialog is the BA Bead custom feature's UI.** Each bead is now an NX custom feature, BA Bead (BANxOpen.SheetMetal). It shows as one `<SPEC>_BA Bead(n)` node and is changed with Edit with Rollback, which opens this dialog in Edit mode on that bead: its curves (a copy, so Cancel changes nothing), SPEC radio and row pre-filled.
+  - `application/CustomFeatureConfiguration.xml` declares it (`FeatureLibrary="BeadCore"`, `FeatureUILibrary="Bead"`, `IsWithoutBody="true"`).
+  - `application/BeadCore.py` is its core library.
+  - Needs BANxOpen.Foundation (custom feature support) and BANxOpen.SheetMetal (BA Bead) from their `custom-feature` branches.
+- `spike/custom_feature/`: the throwaway spike that proved the design on NX 2606. Delete it once the smoke checklist passes.
+
+### Changed
+- **Breaking:** the `Select Bead Feature` block (`selection0`) is gone from the dialog's behaviour, and hidden until it is removed from the .dlx in the Styler. An existing bead is changed through Edit with Rollback. In create mode, curves that already carry a bead block Apply. After a create Apply, the curve block is cleared.
+- An edit takes exactly one chain.
 - **Breaking:** targets NX 2606 (Designcenter) and its embedded CPython 3.12. `requires-python` is now `==3.12.*` (was `==3.11.*`), and the code uses 3.12+ syntax (type-parameter generics such as `class OperationResult[T]`), so it no longer runs on NX 2412's Python 3.11.
 - Every module starts with `from __future__ import annotations`, enforced by ruff (`required-imports`). Python 3.12 evaluates annotations as soon as the code is run, so a class naming itself in an annotation, or a name imported only under `TYPE_CHECKING`, raised `NameError` on import (for example `from banxopen.foundation.nx import NxSessionContext`). Multi-exception `except` clauses are parenthesised again (`except A, B:` needs Python 3.14).
 

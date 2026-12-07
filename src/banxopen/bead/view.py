@@ -1,6 +1,7 @@
 """Every block ID of BLOCKUI_BEAD.dlx and every block read and write. When the Styler renames a block, only this file
 changes. Implements the presenter's `View`, and turns the SPEC tree's checkbox and the selection list's delete button
-(whose events do not reach update_cb) into presenter calls."""
+(whose events do not reach update_cb) into presenter calls. Beads are picked only as curves: an existing bead is
+changed through Edit with Rollback."""
 
 # NX 2412's Python stubs declare instance methods without `self`, type enum members as int and give collections
 # no __iter__; these rules would only report those stub defects here. Everything else is still checked.
@@ -9,6 +10,7 @@ changes. Implements the presenter's `View`, and turns the SPEC tree's checkbox a
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -16,17 +18,20 @@ from typing import Any
 import NXOpen
 import NXOpen.BlockStyler
 
+from banxopen.bead.logic import SpecPreview
+from banxopen.bead.presenter import BeadPresenter, Column, Direction, same_spec
+from banxopen.bead.text import UiText
 from banxopen.foundation.nx import NxDialogText
 from banxopen.foundation.ui import CHECKED, UNCHECKED, NxMessenger, TreeBinding, TreeRow, TreeUnavailableError
-from banxopen.sheetmetal import BeadSpecRow, SpecPreview
-from banxopen.ui_bead.presenter import BeadPresenter, Column, Direction, same_spec
-from banxopen.ui_bead.text import UiText
+from banxopen.sheetmetal import BeadSpecRow
 
 _log = logging.getLogger(__name__)
 
 # ---- Block IDs, verbatim from BLOCKUI_BEAD.dlx (see docs/bead-dialog-blocks.md) ----
 CURVES = "super_section0"
-BEAD_FEATURES = "selection0"
+OBSOLETE_BEAD_FEATURES = "selection0"
+"""The old "Select Bead Feature" block. A bead is now changed through Edit with Rollback, so the block is hidden until
+it is removed from BLOCKUI_BEAD.dlx in the Styler (then delete this constant and `_hide_obsolete_feature_block`)."""
 CLEAR_BUTTON = "btn_ClearAll"
 SELECTION_LIST = "list_SelectedObjects"
 PREFERENCE_LABEL = "label_currentPref"
@@ -48,7 +53,6 @@ class BeadDialogView:
         self._text = text
         self._shown = False
         self._curves = self._find(CURVES)
-        self._features = self._find(BEAD_FEATURES)
         self._list = self._find(SELECTION_LIST)
         self._preference_label = self._find(PREFERENCE_LABEL)
         self._bead_spec = self._find(BEAD_SPEC_ENUM)
@@ -66,21 +70,10 @@ class BeadDialogView:
 
     def connect(self, presenter: BeadPresenter) -> None:
         """Block setup the .dlx cannot carry, set here so a regeneration cannot lose it, and the handlers registered on
-        the blocks themselves. Each setting on its own: one NX refuses must not skip the rest, above all the filter."""
-        features, curves, selection_list = self._features, self._curves, self._list
+        the blocks themselves. Each setting on its own: one NX refuses must not skip the rest."""
+        curves, selection_list = self._curves, self._list
         text = self._text
-        if features is not None:
-            # Many-select, solid features only: a bead is one, and this keeps sketch, curve and datum features out
-            # before the pick. NX has no Bead-only filter, so the library leaves out other solid features.
-            _try("selection0 select mode", lambda: setattr(features, "SelectModeAsString", "Multiple"))
-            _try("selection0 label", lambda: setattr(features, "LabelString", text.select_bead_feature))
-            _try("selection0 tooltip", lambda: setattr(features, "ToolTip", text.select_bead_feature_tip))
-
-            def solid_features_only() -> None:
-                features.ClearFilter()
-                features.AddFilterMember(NXOpen.Select.FilterMember.SolidFeature)
-
-            _try("selection0 filter", solid_features_only)
+        self._hide_obsolete_feature_block()
         if curves is not None:
             _try("super_section0 label", lambda: setattr(curves, "LabelString", text.select_curves))
             _try("super_section0 tooltip", lambda: setattr(curves, "ToolTip", text.select_curves_tip))
@@ -94,11 +87,28 @@ class BeadDialogView:
             _try("list_SelectedObjects delete handler", lambda: selection_list.SetDeleteHandler(_guarded(on_delete, 0)))
         specs = self._specs
         if specs is not None and self._tree is not None:
+
+            def on_state_change(_tree: Any, node: Any, state: int) -> None:
+                row = specs.resolve(node)
+                _log.debug(
+                    "SPEC tree: state icon clicked on %s; NX passed state %s.", row.spec_id if row else "no row", state
+                )
+                presenter.on_spec_checked(row)
+
             # Tree events do not route through update_cb. The handler fires on a click of the state icon, not on
             # SetState.
-            self._tree.SetOnStateChangeHandler(
-                _guarded(lambda _tree, node, _state: presenter.on_spec_checked(specs.resolve(node)), None)
-            )
+            self._tree.SetOnStateChangeHandler(_guarded(on_state_change, None))
+
+    def _hide_obsolete_feature_block(self) -> None:
+        """Until BLOCKUI_BEAD.dlx loses `selection0`. Looked up directly: once it is gone, its absence is expected."""
+        try:
+            block = self._top.FindBlock(OBSOLETE_BEAD_FEATURES)
+        except NXOpen.NXException:
+            return
+        if block is None:
+            return
+        _log.info("BLOCKUI_BEAD.dlx still has '%s'; it is hidden. Remove it in the Styler.", OBSOLETE_BEAD_FEATURES)
+        _try("selection0 hidden", lambda: setattr(block, "Show", False))
 
     def mark_shown(self) -> None:
         """From here on the tree accepts columns and rows."""
@@ -120,27 +130,25 @@ class BeadDialogView:
         """False when the block is missing: beads are then built to the section's normal side."""
         return bool(self._direction.Flip) if self._direction is not None else False
 
+    def set_flipped(self, flipped: bool) -> None:
+        if self._direction is not None:
+            self._direction.Flip = flipped
+
     def preview_on(self) -> bool:
         return bool(self._preview.Value) if self._preview is not None else False
 
-    # ---- Selection blocks ----
+    # ---- The curve block ----
 
     def curve_objects(self) -> list[Any]:
         return list(self._curves.GetSelectedObjects()) if self._curves is not None else []
 
-    def feature_objects(self) -> list[Any]:
-        return list(self._features.GetSelectedObjects()) if self._features is not None else []
-
-    def set_block_contents(self, features: Sequence[Any], sections: Sequence[Any]) -> None:
-        """Features first: should the curve block refuse its Sections, the feature block is still up to date. The curve
-        block takes Sections, not curves ("Invalid object type")."""
-        if self._features is not None:
-            self._features.SetSelectedObjects(list(features))
+    def set_curve_sections(self, sections: Sequence[Any]) -> None:
+        """The curve block takes Sections, not curves ("Invalid object type")."""
         if self._curves is not None:
             self._curves.SetSelectedObjects(list(sections))
 
     def clear_selection(self) -> None:
-        self.set_block_contents((), ())
+        self.set_curve_sections(())
 
     def set_selection_lines(self, lines: Sequence[str]) -> None:
         if self._list is not None:
@@ -171,9 +179,38 @@ class BeadDialogView:
         if specs.is_stale():
             _log.warning("The bead SPEC tree no longer held its rows (e.g. after a cancelled sketch); rebuilding it.")
             if self._last_specs is not None:
-                self.show_specs(*self._last_specs)
+                # With the pick as it is now: the rows were last shown with an older one.
+                columns, rows = self._last_specs
+                self.show_specs(
+                    columns,
+                    [
+                        dataclasses.replace(r, state=_state_for(r.value, picked)) if r.state is not None else r
+                        for r in rows
+                    ],
+                )
             return
-        specs.set_states(lambda row: CHECKED if same_spec(row, picked) else UNCHECKED)
+        specs.set_states(lambda row: _state_for(row, picked))
+
+    def verify_checks(self, picked: BeadSpecRow | None, when: str) -> None:
+        """Reads back what the SPEC tree shows. A row that does not show what was written is a warning naming `when`:
+        that is how a check lost after a callback shows up in the syslog."""
+        specs = self._specs
+        if not self._shown or specs is None or specs.is_stale():
+            return
+        wrong = [
+            f"{row.spec_id} shows {state}, expected {expected}"
+            for row, state in specs.read_states()
+            if state != (expected := _state_for(row, picked))
+        ]
+        if wrong:
+            _log.warning(
+                "SPEC tree (%s): the checks NX shows are not the pick %s: %s.",
+                when,
+                picked.spec_id if picked else "(none)",
+                "; ".join(wrong),
+            )
+        else:
+            _log.debug("SPEC tree (%s): shows the pick %s.", when, picked.spec_id if picked else "(none)")
 
     # ---- Read-only values ----
 
@@ -217,6 +254,10 @@ class BeadDialogView:
         if block is None:
             _log.warning("Dialog block '%s' is missing; the features that use it are off.", block_id)
         return block
+
+
+def _state_for(row: BeadSpecRow | None, picked: BeadSpecRow | None) -> int:
+    return CHECKED if same_spec(row, picked) else UNCHECKED
 
 
 def _try(what: str, action: Callable[[], object]) -> None:

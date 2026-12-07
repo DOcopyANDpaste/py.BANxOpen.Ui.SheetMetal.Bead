@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The BA Bead custom feature. FeatureClass must equal banxopen.sheetmetal's BEAD_CF_CLASS.
+     IsWithoutBody="true" is required in NX 2606: the custom feature makes no body; the native Bead it owns forms the
+     sheet. FeatureIcon is added when the bitmap is supplied (NX icon naming, no extension). -->
+<CustomFeatureLib
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:noNamespaceSchemaLocation="CustomFeatureConfiguration_schema.xsd">
+    <CustomFeature
+    FeatureClass="BANxOpen.CustomFeature.Bead"
+    FeatureName="BA Bead"
+    FeatureLibrary="BeadCore"
+    FeatureUILibrary="Bead"
+    IsWithoutBody="true"/>
+</CustomFeatureLib>

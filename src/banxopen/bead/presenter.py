@@ -1,6 +1,9 @@
 """Mode: interactive. Reads the blocks into `BeadControls`, calls one `BeadTool` gesture and renders the `BeadView`
 it returns. Every decision (which SPECs are offered, what blocks Apply, the pre-fill, the wording) is the library's;
-the presenter owns only the control values, among them the row checked in the SPEC tree."""
+the presenter owns only the control values, among them the row checked in the SPEC tree.
+
+The dialog is the BA Bead custom feature's UI library: opened from the menu it creates beads; opened by Edit with
+Rollback it edits the one bead it was opened on (`edited`)."""
 
 from __future__ import annotations
 
@@ -8,12 +11,16 @@ import logging
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
+from banxopen.bead.logic import BeadControls, BeadView, SpecPreview
+from banxopen.bead.text import UiText
 from banxopen.foundation import OperationResult
 from banxopen.foundation.ui import CHECKED, UNCHECKED, Messenger, TreeRow
-from banxopen.sheetmetal import BeadControls, BeadSpecRow, BeadView, SpecPreview, format_thickness
-from banxopen.ui_bead.text import UiText
+from banxopen.sheetmetal import BeadSpecRow, format_thickness
 
 _log = logging.getLogger(__name__)
+
+OPEN_FAILED = "BEAD_DIALOG_OPEN_FAILED"
+"""The error code when the dialog could not read the part on open (a coding or deployment error, not a user one)."""
 
 Column = tuple[int, str, int]
 Direction = tuple[tuple[float, float, float], tuple[float, float, float]]
@@ -21,21 +28,22 @@ Direction = tuple[tuple[float, float, float], tuple[float, float, float]]
 
 class BlockContents(Protocol):
     @property
-    def bead_features(self) -> Sequence[Any]: ...
-    @property
     def curve_sections(self) -> Sequence[Any]: ...
 
 
 class Tool(Protocol):
-    """What the dialog uses of `banxopen.sheetmetal.nx.BeadTool`. Selection objects are opaque here."""
+    """What the dialog uses of `banxopen.bead.session.BeadTool`. Selection objects and the edited bead are opaque
+    here."""
 
-    def open(self, controls: BeadControls) -> BeadView: ...
-    def selection_changed(
-        self, curve_block_objects: Sequence[Any], feature_block_objects: Sequence[Any], controls: BeadControls
-    ) -> BeadView: ...
+    def open(self, controls: BeadControls, edited: Any = None) -> BeadView: ...
+    @property
+    def is_editing(self) -> bool: ...
+    def initial_curve_sections(self) -> Sequence[Any]: ...
+    def selection_changed(self, curve_block_objects: Sequence[Any], controls: BeadControls) -> BeadView: ...
     def controls_changed(self, controls: BeadControls, *, bead_spec_changed: bool = False) -> BeadView: ...
     def delete_lines(self, indices: Sequence[int]) -> BlockContents: ...
     def apply(self, controls: BeadControls) -> OperationResult[str]: ...
+    def discard_previews(self) -> None: ...
     def close(self) -> None: ...
 
 
@@ -47,13 +55,14 @@ class View(Protocol):
     def bead_spec(self) -> str | None: ...
     def set_bead_spec(self, name: str) -> None: ...
     def flipped(self) -> bool: ...
+    def set_flipped(self, flipped: bool) -> None: ...
     def preview_on(self) -> bool: ...
     def curve_objects(self) -> list[Any]: ...
-    def feature_objects(self) -> list[Any]: ...
-    def set_block_contents(self, features: Sequence[Any], sections: Sequence[Any]) -> None: ...
+    def set_curve_sections(self, sections: Sequence[Any]) -> None: ...
     def clear_selection(self) -> None: ...
     def show_specs(self, columns: Sequence[Column], rows: Sequence[TreeRow[BeadSpecRow]]) -> None: ...
     def check_spec(self, picked: BeadSpecRow | None) -> None: ...
+    def verify_checks(self, picked: BeadSpecRow | None, when: str) -> None: ...
     def set_selection_lines(self, lines: Sequence[str]) -> None: ...
     def set_preference_summary(self, text: str) -> None: ...
     def set_spec_preview(self, preview: SpecPreview | None) -> None: ...
@@ -104,36 +113,54 @@ def spec_rows(view: BeadView) -> tuple[TreeRow[BeadSpecRow], ...]:
 
 
 class BeadPresenter:
-    def __init__(self, tool: Tool, view: View, messenger: Messenger, text: UiText | None = None) -> None:
+    def __init__(
+        self, tool: Tool, view: View, messenger: Messenger, text: UiText | None = None, edited: Any = None
+    ) -> None:
+        """`edited`: the BA Bead Edit with Rollback opened the dialog on, None to create beads."""
         self._tool = tool
         self._view = view
         self._messenger = messenger
         self._text = text or UiText.DEFAULT
+        self._edited = edited
         self._picked: BeadSpecRow | None = None
         self._shown = False
         self._last: BeadView | None = None
         self._tree: tuple[tuple[BeadSpecRow, ...], frozenset[BeadSpecRow]] | None = None
         self._info: str | None = None
+        self._open_error: str | None = None
+        """Why the part could not be read on open. The dialog then shows that, and nothing it would have to make up."""
 
     # ---- Dialog callbacks ----
 
     def on_initialize(self) -> None:
-        """Reads the part. The SPEC tree waits for `on_shown`: NX refuses tree columns until the dialog is shown, and so
-        does the message the view may carry."""
-        self._guard("initialize", lambda: self._render(self._tool.open(self._controls()), notify=False))
+        """Reads the part; in edit mode the curve block starts with the edited bead's curves. The SPEC tree waits for
+        `on_shown`: NX refuses tree columns until the dialog is shown, and so does the message the view may carry.
+        A Reset re-runs this, which puts the edited bead's curves back."""
+
+        def open_tool() -> None:
+            self._render(self._tool.open(self._controls(), self._edited), notify=False)
+            if self._tool.is_editing:
+                self._view.set_curve_sections(self._tool.initial_curve_sections())
+
+        self._open_error = None
+        failure = self._guard("initialize", open_tool)
+        self._open_error = f"{type(failure).__name__}: {failure}" if failure is not None else None
         self._info = self._last.info if self._last is not None else None
 
     def on_shown(self) -> None:
         self._view.mark_shown()
         self._shown = True
         self._tree = None  # a Reset rebuilds the dialog, and the tree comes back empty
+        if self._open_error is not None:
+            self._report_open_failure()
+            return
         self._guard("dialog shown", self._selection_changed)
         info, self._info = self._info, None
         if info:
             self._messenger.show_result(OperationResult.success(), info)
 
     def on_selection_changed(self) -> None:
-        """Either selection block, including a sketch drawn on the fly in the curve block finishing or cancelling."""
+        """The curve block, including a sketch drawn on the fly in it finishing or cancelling."""
         self._guard("selection", self._selection_changed)
 
     def on_clear(self) -> None:
@@ -163,28 +190,41 @@ class BeadPresenter:
             self._view.check_spec(self._picked)
             if row is not None:
                 self._render(self._tool.controls_changed(self._controls()))
+            # The preview is built inside this tree callback; see whether the check survived it.
+            self._view.verify_checks(self._picked, "end of the SPEC click")
 
         self._guard("SPEC tree check", check)
 
     def on_lines_deleted(self, indices: Sequence[int]) -> None:
-        """The selection list's delete button: the lines' beads leave both selection blocks."""
+        """The selection list's delete button: the lines' chains leave the curve block."""
 
         def delete() -> None:
             if not indices:
                 return
             contents = self._tool.delete_lines(indices)
-            self._view.set_block_contents(contents.bead_features, contents.curve_sections)
+            self._view.set_curve_sections(contents.curve_sections)
             self._selection_changed()
 
         self._guard("delete from selection", delete)
 
     def on_apply(self) -> int:
-        """Nonzero keeps the dialog open. OK runs this too."""
+        """Nonzero keeps the dialog open. OK runs this too. After creating, the curve block is emptied: its curves now
+        carry beads, and Apply again would be refused. The beads are committed by then, so a failure redrawing the
+        dialog afterwards is logged and redrawn from, never reported as a failed Apply."""
+        if self._open_error is not None:
+            self._report_open_failure()
+            return 1
         result = self._tool.apply(self._controls())
         self._messenger.show_result(result, result.value)
         if not result.ok:
             return 1
-        self._selection_changed()  # the part was read again
+
+        def refresh() -> None:
+            if not self._tool.is_editing:
+                self._view.clear_selection()
+            self._selection_changed()  # the part was read again
+
+        self._guard("refresh after Apply", refresh)
         return 0
 
     def on_close(self) -> None:
@@ -204,15 +244,16 @@ class BeadPresenter:
         )
 
     def _selection_changed(self) -> None:
-        view = self._view
-        self._render(self._tool.selection_changed(view.curve_objects(), view.feature_objects(), self._controls()))
+        self._render(self._tool.selection_changed(self._view.curve_objects(), self._controls()))
 
     def _render(self, bead_view: BeadView, *, notify: bool = True) -> None:
         view, controls = self._view, bead_view.controls
         self._last = bead_view
-        # The library may have pre-filled the bead SPEC and the row from the selected beads.
+        # The library may have pre-filled the bead SPEC, the row and (editing a bead) its flip.
         if controls.bead_spec is not None and controls.bead_spec != view.bead_spec():
             view.set_bead_spec(controls.bead_spec)
+        if controls.flipped != view.flipped():
+            view.set_flipped(controls.flipped)
         self._picked = controls.picked_spec
         if self._shown:
             tree = (bead_view.spec_rows, bead_view.kept_for_beads)
@@ -228,18 +269,38 @@ class BeadPresenter:
         if notify and bead_view.info:
             self._messenger.show_result(OperationResult.success(), bead_view.info)
 
-    def _guard(self, what: str, action: Callable[[], None]) -> None:
+    def _guard(self, what: str, action: Callable[[], None]) -> Exception | None:
         """An error is logged in full and the dialog redrawn from the last view: one failure half-way through a refresh
-        must not leave the SPEC tree empty or out of step with what Apply would build."""
+        must not leave the SPEC tree empty or out of step with what Apply would build. Returns the error, if any.
+        Nothing runs once the open failed: the part was never read, so every view would be made up."""
+        if self._open_error is not None:
+            _log.warning("[%s] skipped: the dialog could not read the part on open (%s).", what, self._open_error)
+            return None
         try:
+            if self._shown:
+                # Whether the SPEC check the last callback wrote is still shown (NX can reset it after a callback).
+                self._view.verify_checks(self._picked, f"before [{what}]")
             action()
-        except Exception:  # noqa: BLE001  (boundary: an NX callback; the dialog recovers instead of going dead)
+        except Exception as ex:  # noqa: BLE001  (boundary: an NX callback; the dialog recovers instead of going dead)
             _log.exception("[%s] failed; the dialog is being redrawn from its last state. Please report this.", what)
             self._recover()
+            return ex
+        return None
+
+    def _report_open_failure(self) -> None:
+        self._messenger.show_result(
+            OperationResult.fail(OPEN_FAILED, self._text.open_failed(self._open_error or "")), None
+        )
 
     def _recover(self) -> None:
+        """The previews go first: the failed gesture may have built them for a pick the redraw is about to undo. With
+        no last view the open failed, and nothing was previewed or may run against the unread part."""
         if self._last is None:
             return
+        try:
+            self._tool.discard_previews()
+        except Exception:  # noqa: BLE001
+            _log.exception("Taking the bead previews down after an error failed.")
         try:
             self._tree = None
             self._render(self._last, notify=False)
