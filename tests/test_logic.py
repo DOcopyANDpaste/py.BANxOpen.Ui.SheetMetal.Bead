@@ -173,6 +173,15 @@ def test_an_edit_says_which_bead_it_edits_and_prefills_its_spec():
     assert view.selection_lines == ("BEAD(101) — Editing SPEC B1005010-1",)
 
 
+def test_an_edit_opens_on_the_edited_beads_spec_before_any_curve_is_traced():
+    """Editing, the dialog shows the bead's SPEC from its stamp even when its curves have not been traced (yet)."""
+    tool = editing_logic()
+    tool.edited_spec = (STANDARD, "B1005010-1", "B1005010")
+    view = tool.view(part(), [], controls(bead_spec="S5010"), selection_changed=True)
+    assert view.controls.bead_spec == "B1005010"
+    assert view.controls.picked_spec == S1
+
+
 def test_an_edit_takes_exactly_one_chain():
     targets = [existing("B1005010-1"), existing("B1005010-1", key="102")]
     tool = editing_logic()

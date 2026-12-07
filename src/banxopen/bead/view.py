@@ -130,6 +130,10 @@ class BeadDialogView:
         """False when the block is missing: beads are then built to the section's normal side."""
         return bool(self._direction.Flip) if self._direction is not None else False
 
+    def set_flipped(self, flipped: bool) -> None:
+        if self._direction is not None:
+            self._direction.Flip = flipped
+
     def preview_on(self) -> bool:
         return bool(self._preview.Value) if self._preview is not None else False
 

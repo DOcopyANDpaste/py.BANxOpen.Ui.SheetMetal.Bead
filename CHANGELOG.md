@@ -7,6 +7,10 @@
 - `application/BeadCore.py` imports `banxopen.bead.feature` only.
 
 ### Fixed
+- **Edit with Rollback did not remember the bead, and Cancel left it broken** ("Error While Redefining Feature": its Section had no data). Opening the dialog ran the requirement sync, which set and rolled back an undo mark and forced an update while NX held the edit's own undo marks. NX then reported on Cancel that "the undo mark set for this dialog was erased", could not roll back, and left the bead half-edited. The sync also ran before the bead's curves were read, so the curve block came up empty, with no SPEC and no preview. Now, following Siemens' CompositeCurve sample:
+  - In edit mode, opening writes nothing: no requirement sync, no undo mark, no update. Cancel is NX's own rollback.
+  - The curve block starts with the bead's own Section (evaluated first), not a copy. Apply commits it as edited in place.
+  - The SPEC radio, the row and the flip come from the bead itself (its stamp and its `flipped` value), so the dialog opens on the committed bead, preview included. The flip was never restored before.
 - **The BA Bead's core library could not load in NX 2606, so a BA Bead was committed with no bead in it.**
   - It imported `NXOpen.Features.SheetMetal`. That namespace has no .pyd of its own (it lives inside NXOpen_Features.pyd), and importing it fails in the interpreter NX starts for a core library. The builder's enum types are now taken from the builder (`type(builder).HeightSideOptions`), and nothing imports that namespace.
   - It also imported `format_short` from `banxopen.sheetmetal`, which did not export it. SheetMetal 2.0.0 does.

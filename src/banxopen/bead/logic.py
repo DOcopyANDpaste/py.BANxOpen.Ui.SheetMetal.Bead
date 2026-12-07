@@ -188,6 +188,9 @@ class BeadToolLogic:
     load_specs: SpecLoader
     text: BeadText = field(default_factory=lambda: BeadText.DEFAULT)
     editing: str | None = None
+    edited_spec: tuple[str, str, str | None] | None = None
+    """In edit mode, the edited bead's stamp (Standard, SPEC id, bead SPEC): the dialog opens on it even before its
+    curves are traced."""
     _specs: _Specs = field(default_factory=_Specs)
     _loaded_for: tuple[str | None, str | None] | None = None
     _unresolved: tuple[str, ...] = ()
@@ -348,7 +351,7 @@ class BeadToolLogic:
     def _prefill(self, part: BeadPart, targets: Sequence[BeadTarget], controls: BeadControls) -> BeadControls:
         """Pre-fill the SPEC when every known bead agrees on one SPEC in the chosen Standard; otherwise leave the
         user's choice alone. The Standard itself is never switched: it belongs to the sheet metal material."""
-        known = _known_specs(targets)
+        known = list(dict.fromkeys(([self.edited_spec] if self.edited_spec else []) + _known_specs(targets)))
         self._unresolved = tuple(
             dict.fromkeys(
                 spec_id

@@ -128,6 +128,9 @@ class FakeView:
     def flipped(self):
         return self.flip
 
+    def set_flipped(self, flipped):
+        self.flip = flipped
+
     def preview_on(self):
         return self.preview
 
@@ -334,6 +337,17 @@ def test_editing_opens_the_tool_on_the_bead_and_seeds_the_curve_block_with_its_c
     assert tool.calls[0][2] == "BA Bead(3)"
     assert view.curves == ["copy of BA Bead(3)"]
     assert tool.calls[1][:2] == ("selection_changed", ("copy of BA Bead(3)",))
+
+
+def test_a_flip_the_library_restores_is_written_to_the_direction_block():
+    tool = FakeTool()
+    p, _, view, _ = started(tool)
+    original = tool._view
+    tool._view = lambda controls, info=None: original(replace(controls, flipped=True), info)
+
+    p.on_controls_changed()
+
+    assert view.flip is True
 
 
 def test_an_edit_apply_keeps_the_curves():
