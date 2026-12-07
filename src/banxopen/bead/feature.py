@@ -50,15 +50,14 @@ from banxopen.sheetmetal import format_short
 from banxopen.sheetmetal.nx_beads import (
     BEAD_CF_CLASS,
     BEAD_SCHEMA,
+    CURVES,
     DIE_RADIUS,
     FLIPPED,
     HEIGHT,
     INTERNAL_BEAD_NAME,
     RADIUS,
-    SECTION,
     BeadAttributes,
-    bead_section,
-    section_curves,
+    bead_curves,
 )
 
 _log = logging.getLogger(__name__)
@@ -169,7 +168,7 @@ def _create_native_bead(custom_feature: NXOpen.Features.CustomFeature) -> NXOpen
     section: NXOpen.Section | None = None
     committed = False
     try:
-        section = configure_new_bead(part, builder, _input_curves(values[SECTION]), bool(values[FLIPPED]), formulas)
+        section = configure_new_bead(part, builder, _input_curves(values[CURVES]), bool(values[FLIPPED]), formulas)
         problem = validation_problem(_session_context().uf, builder)
         if problem is not None:
             raise CustomFeatureError(problem)
@@ -196,7 +195,7 @@ def _internal_pre_update(event: Any) -> None:
     builder: Any = part.Features.SheetmetalManager.CreateBeadFeatureBuilder(feature)
     try:
         builder.HeightSide = height_side(builder, bool(values[FLIPPED]))
-        replace_section_curves(part, builder.Section, _input_curves(values[SECTION]))
+        replace_section_curves(part, builder.Section, _input_curves(values[CURVES]))
     finally:
         builder.Destroy()
 
@@ -235,12 +234,13 @@ def _session_context() -> NxSessionContext:
     return started.value
 
 
-def _input_curves(section: NXOpen.Section) -> list[NXOpen.NXObject]:
-    """The custom feature Section's curves, as the native bead takes them (proven by the spike)."""
-    curves = list(section.EvaluateAndAskOutputEntities())
-    if not curves:
-        raise CustomFeatureError("Its curves are missing (deleted, or the section is empty).")
-    return curves
+def _input_curves(curves: list[NXOpen.NXObject]) -> list[NXOpen.NXObject]:
+    """The custom feature's stored curves, as the native bead takes them. Nothing is evaluated: a stored Section
+    could not be re-evaluated once NX had rolled the model back (`Missing section string`)."""
+    present = [c for c in curves if c is not None]
+    if not present:
+        raise CustomFeatureError("Its curves are missing (deleted, or none were stored).")
+    return present
 
 
 # ---- For the dialog ----
@@ -253,4 +253,4 @@ def edited_bead() -> NXOpen.Features.CustomFeature | None:
 
 def bead_chain(custom_feature: NXOpen.Features.CustomFeature) -> list[NXOpen.NXObject]:
     """The curves a BA Bead is built on, as the dialog's curve block should show them."""
-    return section_curves(bead_section(custom_feature))
+    return bead_curves(custom_feature)

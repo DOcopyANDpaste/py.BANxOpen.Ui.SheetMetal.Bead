@@ -7,6 +7,7 @@
 - `application/BeadCore.py` imports `banxopen.bead.feature` only.
 
 ### Fixed
+- **Edit with Rollback could not show the bead's curves, and Cancel left the bead failing to update** ("Unable to redefine feature", `Missing section string`). The BA Bead stored a Section built in code, which NX cannot re-evaluate after rolling the model back. It now stores its curves (SheetMetal `CURVES`), so they are read rather than evaluated, as in Siemens' TelescopeMirror. The update code builds the native Bead's own Section from them. In edit mode the curve block gets a Section of ours over those curves; the bead is untouched until Apply writes them back. Delete and recreate BA Beads made before this change.
 - **Edit with Rollback did not remember the bead, and Cancel left it broken** ("Error While Redefining Feature": its Section had no data). Opening the dialog ran the requirement sync, which set and rolled back an undo mark and forced an update while NX held the edit's own undo marks. NX then reported on Cancel that "the undo mark set for this dialog was erased", could not roll back, and left the bead half-edited. The sync also ran before the bead's curves were read, so the curve block came up empty, with no SPEC and no preview. Now, following Siemens' CompositeCurve sample:
   - In edit mode, opening writes nothing: no requirement sync, no undo mark, no update. Cancel is NX's own rollback.
   - The curve block starts with the bead's own Section (evaluated first), not a copy. Apply commits it as edited in place.

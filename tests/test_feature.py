@@ -7,6 +7,8 @@ import importlib
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from banxopen.foundation import OperationResult
 from banxopen.foundation.testing import fake_nxopen
 
@@ -70,3 +72,14 @@ def test_apply_fails_a_ba_bead_committed_without_its_native_bead():
 
         built = _committed_feature(owns_a_bead=True)
         assert service._checked(OperationResult.success(built)).value is built
+
+
+def test_the_core_builds_from_the_stored_curves_and_refuses_none():
+    """The BA Bead stores its curves (a tag array), not a Section NX would have to re-evaluate after a rollback."""
+    with fake_nxopen():
+        feature = importlib.import_module("banxopen.bead.feature")
+        error = importlib.import_module("banxopen.foundation").CustomFeatureError
+        curve = SimpleNamespace(Tag=7)
+        assert feature._input_curves([None, curve]) == [curve]
+        with pytest.raises(error, match="curves are missing"):
+            feature._input_curves([])

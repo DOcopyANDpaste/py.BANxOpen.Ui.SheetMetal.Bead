@@ -38,7 +38,6 @@ from banxopen.foundation.nx import (
     lock_expression,
     nx_error_detail,
     read_custom_attributes,
-    replace_section_curves,
     write_custom_attributes,
 )
 from banxopen.sheetmetal import (
@@ -58,14 +57,14 @@ from banxopen.sheetmetal import (
 from banxopen.sheetmetal.nx import SheetMetalServices, read_body_profile
 from banxopen.sheetmetal.nx_beads import (
     BEAD_SCHEMA,
+    CURVES,
     DIE_RADIUS,
     FLIPPED,
     HEIGHT,
     RADIUS,
-    SECTION,
     BeadAttributes,
     Traceback,
-    bead_section,
+    bead_curves,
     feature_label,
     internal_bead,
     section_curves,
@@ -113,10 +112,6 @@ class BeadTool:
         self._lines: list[_Line] = []
         self._previews: list[BeadPreview] = []
         self._block_sections: list[NXOpen.Section] = []
-        self._feature_section_tag: int | None = None
-        """In edit mode, the edited bead's own Section, which the curve block starts with."""
-        self._curves_in_place = False
-        """The curve block holds exactly that Section: the user's changes are already in it."""
         self._last_status: str | None = None
 
     @staticmethod
@@ -132,7 +127,7 @@ class BeadTool:
         Creating, it also brings the part's bead requirements up to date with its beads. Editing, it writes nothing
         before Apply: NX has rolled the model back to before the bead and holds the dialog's own undo marks, which
         Cancel rolls back to. An undo mark or update of ours in between erased those marks in NX 2606, so Cancel
-        could not restore the bead and left it without its section. The SPEC and the flip come from the bead."""
+        could not restore the bead. The SPEC and the flip come from the bead."""
         self._edited = edited
         self._logic.editing = feature_label(edited) if edited is not None else None
         try:
@@ -166,18 +161,23 @@ class BeadTool:
         return self._edited is not None
 
     def initial_curve_sections(self) -> tuple[NXOpen.TaggedObject, ...]:
-        """What the curve block starts with: nothing when creating; in edit mode the edited bead's own Section, as
-        Siemens' CompositeCurve sample does (evaluated first, then handed to the block). The block then edits that
-        Section in place, Apply commits it, and Cancel's rollback restores it. Never destroyed here: the bead owns
-        it."""
+        """What the curve block starts with: nothing when creating; in edit mode a Section of ours over the edited
+        bead's stored curves (read off its data, nothing evaluated). The bead itself is untouched until Apply writes
+        the curves back, so Cancel has nothing to undo. Destroyed on `close`."""
         if self._edited is None:
             return ()
-        section = bead_section(self._edited)
         try:
-            section.EvaluateAndAskOutputEntities()
+            chain = bead_curves(self._edited)
         except NXOpen.NXException as ex:
-            _log.warning("The curves of bead '%s' could not be evaluated: %s", feature_label(self._edited), ex)
-        self._feature_section_tag = section.Tag
+            _log.error(
+                "The curves of bead '%s' could not be read: %s", feature_label(self._edited), nx_error_detail(ex)
+            )
+            return ()
+        if not chain:
+            _log.error("Bead '%s' stores no curves.", feature_label(self._edited))
+            return ()
+        section = create_curve_section(self._context.work_part, chain)
+        self._block_sections.append(section)
         return (section,)
 
     def selection_changed(
@@ -188,9 +188,6 @@ class BeadTool:
         rolled back, and objects the rollback deleted are left out (the block can still hand them out)."""
         self._close_previews()
         curves = self._not_deleted(curve_block_objects, "curve block")
-        self._curves_in_place = (
-            self._feature_section_tag is not None and len(curves) == 1 and curves[0].Tag == self._feature_section_tag
-        )
         self._trace(expand_selection(self._context, curves))
         return self._view(controls, selection_changed=True, notify=notify)
 
@@ -466,9 +463,7 @@ class BeadTool:
             if edited is None:
                 result = self._beads.create(line.item.curves, spec, controls.flipped)
             else:
-                result = self._beads.edit(
-                    edited, line.item.curves, spec, controls.flipped, curves_in_place=self._curves_in_place
-                )
+                result = self._beads.edit(edited, line.item.curves, spec, controls.flipped)
             if not result.ok or result.value is None:
                 all_built = False
                 _log.error(
@@ -505,7 +500,7 @@ class BeadCustomFeatureService:
             data = create_custom_feature_data(
                 part,
                 BEAD_SCHEMA,
-                {SECTION: create_curve_section(part, chain), FLIPPED: flipped, **formulas},
+                {CURVES: list(chain), FLIPPED: flipped, **formulas},
             )
         except NXOpen.NXException as ex:
             _log.error("The BA Bead's data could not be created: %s", nx_error_detail(ex))
@@ -518,17 +513,13 @@ class BeadCustomFeatureService:
         chain: Sequence[NXOpen.NXObject],
         spec: BeadSpecRow,
         flipped: bool,
-        *,
-        curves_in_place: bool = False,
     ) -> OperationResult[NXOpen.Features.CustomFeature]:
-        """Writes the edited feature's own data in place, then commits the edit. Its Section takes `chain`, unless
-        the curve block edited that very Section (`curves_in_place`), as the Siemens sample relies on."""
+        """Writes the edited feature's own data in place (its curves, flip and SPEC formulas), as Siemens'
+        BlockAndCylinder sample does, then commits the edit."""
         part = self._context.work_part
         try:
             formulas = self._formulas(spec)
-            if not curves_in_place:
-                replace_section_curves(part, bead_section(custom_feature), chain)
-            write_custom_attributes(custom_feature, BEAD_SCHEMA, {FLIPPED: flipped, **formulas})
+            write_custom_attributes(custom_feature, BEAD_SCHEMA, {CURVES: list(chain), FLIPPED: flipped, **formulas})
         except NXOpen.NXException as ex:
             _log.error(
                 "The BA Bead '%s' could not be edited: %s", custom_feature.JournalIdentifier, nx_error_detail(ex)
