@@ -3,7 +3,8 @@ gesture returns a `BeadView` for the dialog to render; every decision is `logic.
 its blocks into `BeadControls` and writes the view back.
 
 Each bead is a BA Bead custom feature (`feature`). The dialog is that custom feature's UI library: opened from the
-menu it creates one BA Bead per chain; opened by Edit with Rollback it edits the one it was opened on."""
+menu it creates one BA Bead per Apply, on the curve block's Section; opened by Edit with Rollback it edits the one it
+was opened on, whose own Section the curve block edits in place (Siemens' CompositeCurve sample)."""
 
 # NX's Python stubs declare instance methods without `self`, type enum members as int and give collections no
 # __iter__; these rules would only report those stub defects here. tests/test_imports.py imports this module, so a
@@ -23,7 +24,7 @@ import NXOpen
 import NXOpen.Features
 
 from banxopen.bead import uf
-from banxopen.bead.feature import create_curve_section, destroy_section
+from banxopen.bead.feature import create_block_section, destroy_section, trace_code_origin
 from banxopen.bead.logic import BeadBody, BeadControls, BeadPart, BeadTarget, BeadToolLogic, BeadView, chain_error
 from banxopen.bead.preview import BeadPreview, BeadPreviewService
 from banxopen.bead.text import BeadText
@@ -54,19 +55,21 @@ from banxopen.sheetmetal import (
     is_spec_data_failure,
     resolve_beads_on_body,
 )
-from banxopen.sheetmetal.nx import SheetMetalServices, read_body_profile
+from banxopen.sheetmetal.nx import SheetMetalServices, inch_unit, read_body_profile
 from banxopen.sheetmetal.nx_beads import (
     BEAD_SCHEMA,
-    CURVES,
     DIE_RADIUS,
     FLIPPED,
     HEIGHT,
     RADIUS,
+    SECTION,
     BeadAttributes,
     Traceback,
     bead_curves,
+    bead_section,
     feature_label,
     internal_bead,
+    is_bead_feature,  # TRACE (temporary)
     section_curves,
 )
 
@@ -129,6 +132,7 @@ class BeadTool:
         Cancel rolls back to. An undo mark or update of ours in between erased those marks in NX 2606, so Cancel
         could not restore the bead. The SPEC and the flip come from the bead."""
         self._edited = edited
+        _log.debug("TRACE dialog code: %s", trace_code_origin())  # TRACE (temporary)
         self._logic.editing = feature_label(edited) if edited is not None else None
         try:
             self._standards = tuple(self._services.spec_cache.list_standards())
@@ -137,6 +141,18 @@ class BeadTool:
                 raise
             _log.warning(self._text.standards_unlistable(str(ex)))
         self._read_part()
+        # TRACE (temporary) ↓ every BA Bead's stored Section and its curves, outside (create) and inside (edit) the
+        # rollback
+        for f in self._context.work_part.Features:
+            if is_bead_feature(f):
+                _log.debug(
+                    "TRACE open (%s): '%s' tag %s stores %s",
+                    "edit" if edited is not None else "create",
+                    feature_label(f),
+                    f.Tag,
+                    _trace_stored(f),
+                )
+        # TRACE (temporary) ↑
         if edited is None:
             self._sync_requirements()
         else:
@@ -161,23 +177,51 @@ class BeadTool:
         return self._edited is not None
 
     def initial_curve_sections(self) -> tuple[NXOpen.TaggedObject, ...]:
-        """What the curve block starts with: nothing when creating; in edit mode a Section of ours over the edited
-        bead's stored curves (read off its data, nothing evaluated). The bead itself is untouched until Apply writes
-        the curves back, so Cancel has nothing to undo. Destroyed on `close`."""
-        if self._edited is None:
+        """What the curve block starts with, as Siemens' CompositeCurve dialog sets its section block in initialize:
+        creating, a new empty Section for the block to fill (`empty_curve_sections`); editing, the edited bead's own
+        stored Section, evaluated first, for the block to edit in place. Cancel is then NX's own rollback. The bead's
+        Section is the feature's: it is never destroyed here. Raises NXException when the bead cannot be read."""
+        edited = self._edited
+        if edited is None:
+            return self.empty_curve_sections()
+        section = bead_section(edited)
+        if section is None:
+            _log.error("Bead '%s' stores no Section; its curves cannot be shown.", feature_label(edited))
             return ()
-        try:
-            chain = bead_curves(self._edited)
-        except NXOpen.NXException as ex:
-            _log.error(
-                "The curves of bead '%s' could not be read: %s", feature_label(self._edited), nx_error_detail(ex)
-            )
-            return ()
-        if not chain:
-            _log.error("Bead '%s' stores no curves.", feature_label(self._edited))
-            return ()
-        section = create_curve_section(self._context.work_part, chain)
+        curves = section_curves(section)  # EvaluateAndAskOutputEntities, as the sample does before handing it over
+        if not curves:
+            _log.error("The Section of bead '%s' gives no curves.", feature_label(edited))
+        # TRACE (temporary) ↓ the stored Section in edit, its curves, and what NX records as the parents
+        _log.debug(
+            "TRACE edit: '%s' (tag %s, owning part %s; work part %s) stores Section %s (alive %s), %d curve(s)\n%s",
+            feature_label(edited),
+            edited.Tag,
+            edited.OwningPart.Tag,
+            self._context.work_part.Tag,
+            section.Tag,
+            self._context.is_alive(section.Tag),
+            len(curves),
+            "\n".join(_trace_describe_objects(self._context, curves)),
+        )
+        for owner in (edited, internal_bead(edited)):
+            if owner is None:
+                _log.debug("TRACE the edited bead has no internal native bead")
+                continue
+            try:
+                parents: object = [(type(p).__name__, p.JournalIdentifier, p.Tag) for p in owner.GetParents()]
+            except Exception as ex:  # noqa: BLE001 - a trace must never fail
+                parents = f"<{type(ex).__name__}: {ex}>"
+            _log.debug("TRACE parents of %s: %s", owner.JournalIdentifier, parents)
+        # TRACE (temporary) ↑
+        return (section,)
+
+    def empty_curve_sections(self) -> tuple[NXOpen.TaggedObject, ...]:
+        """A new empty Section for the curve block to fill: on open when creating, after Clear Selection, after a line
+        is deleted and after a bead was created (its Section is the bead's now). Destroyed on `close` unless a bead took
+        it."""
+        section = create_block_section(self._context.work_part)
         self._block_sections.append(section)
+        _log.debug("TRACE curve block given new empty Section %s", section.Tag)  # TRACE (temporary)
         return (section,)
 
     def selection_changed(
@@ -195,22 +239,21 @@ class BeadTool:
         return self._view(controls, notify=bead_spec_changed)
 
     def delete_lines(self, indices: Sequence[int]) -> BlockContents:
-        """The selection list's delete button. The curve block only takes Sections, so each remaining chain goes back
-        as a Section of its own. Set the block from the result, then call `selection_changed`."""
-        deleted = {i for i in indices if 0 <= i < len(self._lines)}
-        chains = [list(line.item.curves) for i, line in enumerate(self._lines) if i not in deleted]
+        """The selection list's delete button: the curve block starts over on a new empty Section. A bead stores the
+        Section the block filled, so the remaining chains are not rebuilt in code; single curves are deselected in the
+        block itself. Set the block from the result, then call `selection_changed`."""
+        _log.debug("Selection list: line(s) %s deleted; the curve block starts over.", list(indices))
         self._close_previews()
-        sections = [create_curve_section(self._context.work_part, chain) for chain in chains]
-        self._block_sections.extend(sections)  # no feature takes them: destroyed when the dialog closes
-        return BlockContents(tuple(sections))
+        return BlockContents(self.empty_curve_sections())
 
     def apply(self, controls: BeadControls) -> OperationResult[str]:
-        """Creates one BA Bead per chain, or edits the one being edited, to the picked SPEC; names and stamps each;
-        and moves the SPEC's requirement to the row just applied, in one undo mark: a failure anywhere takes everything
-        back. The material and the preferences are never touched. On success the value is the message to show.
+        """Creates one BA Bead on the curve block's Section (one chain), or edits the one being edited, to the picked
+        SPEC; names and stamps it; and moves the SPEC's requirement to the row just applied, in one undo mark: a failure
+        anywhere takes everything back. The material and the preferences are never touched. On success the value is the
+        message to show.
 
-        Afterwards: in create mode, clear the curve block (its curves now carry beads) and call `selection_changed`;
-        in edit mode, re-render with `selection_changed`."""
+        Afterwards: in create mode, give the curve block `empty_curve_sections` (its Section is the bead's now) and call
+        `selection_changed`; in edit mode, re-render with `selection_changed`."""
         blocker = self._logic.apply_blocker(self._part, self._targets(), controls)
         spec = controls.picked_spec
         if blocker is not None or spec is None or self._part.body is None:
@@ -232,8 +275,11 @@ class BeadTool:
             undo.commit()
             notes = refreshed.value or ()
 
+        # The beads own their Sections now: `close` must not destroy them.
+        taken = {line.item.section.Tag for line in self._lines}
+        self._block_sections = [s for s in self._block_sections if s.Tag not in taken]
         if self._edited is None:
-            self._lines = []  # built: the block is cleared by the dialog
+            self._lines = []  # built: the dialog gives the block a new empty Section
         self._read_part()
         self._logic.reload_specs()
         self._audit("after Apply")
@@ -245,10 +291,19 @@ class BeadTool:
         self._close_previews()
 
     def close(self) -> None:
-        """Removes any live preview and the Sections handed to the curve block."""
+        """Removes any live preview and the empty Sections handed to the curve block that no bead took."""
+        alive = self._context.is_alive
+        _log.debug(  # TRACE (temporary)
+            "TRACE close: %d preview(s) open; our curve block Sections %s",
+            len(self._previews),
+            [(s.Tag, alive(s.Tag)) for s in self._block_sections],
+        )
         self._close_previews()
         for section in self._block_sections:
             destroy_section(self._context, section)
+        _log.debug(  # TRACE (temporary)
+            "TRACE close done: Sections still alive %s", [s.Tag for s in self._block_sections if alive(s.Tag)]
+        )
         self._block_sections.clear()
 
     # ---- the part ----
@@ -461,9 +516,9 @@ class BeadTool:
         all_built = True
         for line in self._lines:
             if edited is None:
-                result = self._beads.create(line.item.curves, spec, controls.flipped)
+                result = self._beads.create(line.item, spec, controls.flipped)
             else:
-                result = self._beads.edit(edited, line.item.curves, spec, controls.flipped)
+                result = self._beads.edit(edited, line.item, spec, controls.flipped)
             if not result.ok or result.value is None:
                 all_built = False
                 _log.error(
@@ -492,40 +547,69 @@ class BeadCustomFeatureService:
         self._text = text
 
     def create(
-        self, chain: Sequence[NXOpen.NXObject], spec: BeadSpecRow, flipped: bool
+        self, item: SelectedItem, spec: BeadSpecRow, flipped: bool
     ) -> OperationResult[NXOpen.Features.CustomFeature]:
+        """Stores the curve block's own Section (`item.section`) as the BA Bead's input, as Siemens' CompositeCurve
+        dialog stores its section block's Section."""
         part = self._context.work_part
         try:
             formulas = self._formulas(spec)
             data = create_custom_feature_data(
                 part,
                 BEAD_SCHEMA,
-                {CURVES: list(chain), FLIPPED: flipped, **formulas},
+                {SECTION: item.section, FLIPPED: flipped, **formulas},
             )
         except NXOpen.NXException as ex:
             _log.error("The BA Bead's data could not be created: %s", nx_error_detail(ex))
+            _log.debug("TRACE create failed at:", exc_info=ex)  # TRACE (temporary): the exact NX call
             return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, nx_error_detail(ex))
-        return self._checked(commit_custom_feature(part, None, data))
+        # TRACE (temporary) ↓ what is written, and what reads back straight after the commit
+        _log.debug(
+            "TRACE create: writing Section %s with curves %s",
+            item.section.Tag,
+            [(type(c).__name__, c.Tag) for c in item.curves],
+        )
+        committed = commit_custom_feature(part, None, data)
+        if committed.value is not None:
+            _log.debug("TRACE create: read back after commit %s", _trace_stored(committed.value))
+        return self._checked(committed)
+        # TRACE (temporary) ↑
 
     def edit(
         self,
         custom_feature: NXOpen.Features.CustomFeature,
-        chain: Sequence[NXOpen.NXObject],
+        item: SelectedItem,
         spec: BeadSpecRow,
         flipped: bool,
     ) -> OperationResult[NXOpen.Features.CustomFeature]:
-        """Writes the edited feature's own data in place (its curves, flip and SPEC formulas), as Siemens'
-        BlockAndCylinder sample does, then commits the edit."""
+        """Writes the edited feature's own data in place (flip and SPEC formulas), as Siemens' BlockAndCylinder sample
+        does, then commits the edit. The curve block edited the bead's own Section in place, so it is written only when
+        the block holds another one (after Clear Selection or a deleted line gave it a new Section)."""
         part = self._context.work_part
         try:
             formulas = self._formulas(spec)
-            write_custom_attributes(custom_feature, BEAD_SCHEMA, {CURVES: list(chain), FLIPPED: flipped, **formulas})
+            values: dict[str, object] = {FLIPPED: flipped, **formulas}
+            stored = bead_section(custom_feature)
+            if stored is None or stored.Tag != item.section.Tag:
+                values[SECTION] = item.section
+            _log.debug(  # TRACE (temporary)
+                "TRACE edit Apply: stored Section %s, curve block Section %s, curves %s, writing %s",
+                None if stored is None else stored.Tag,
+                item.section.Tag,
+                [(type(c).__name__, c.Tag) for c in item.curves],
+                sorted(values),
+            )
+            write_custom_attributes(custom_feature, BEAD_SCHEMA, values)
         except NXOpen.NXException as ex:
             _log.error(
                 "The BA Bead '%s' could not be edited: %s", custom_feature.JournalIdentifier, nx_error_detail(ex)
             )
+            _log.debug("TRACE edit failed at:", exc_info=ex)  # TRACE (temporary): the exact NX call
             return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, nx_error_detail(ex))
-        return self._checked(commit_custom_feature(part, custom_feature))
+        committed = commit_custom_feature(part, custom_feature)
+        if committed.value is not None:  # TRACE (temporary)
+            _log.debug("TRACE edit: read back after commit %s", _trace_stored(committed.value))
+        return self._checked(committed)
 
     def _formulas(self, spec: BeadSpecRow) -> dict[str, str]:
         """Before any builder opens: the dialog never edits expressions with a builder open."""
@@ -615,7 +699,7 @@ def ensure_spec_expressions(
     """One named user expression per SPEC value, `Bead_<SPEC>_Depth/_Radius/_DieRadius`, shared by every bead on the
     SPEC. Expressions an earlier version named `Bead_<Standard>_<SPEC>_*` are renamed in place, so beads bound to
     them keep their link. Locked against hand edits: a value typed over would put every bead on the SPEC off-spec."""
-    unit = context.work_part.UnitCollection.GetBase("Length")
+    unit = inch_unit(context.work_part)  # SPEC values are inches whatever the part's units; NX converts on use
     prefix, legacy = f"Bead_{_token(spec_id)}", f"Bead_{_sanitize(standard_id)}_{_sanitize(spec_id)}"
     return SpecExpressions(
         _ensure_named(context, f"{prefix}_Depth", f"{legacy}_Depth", depth, unit),
@@ -678,10 +762,12 @@ def find_direction(
 
 @dataclass(frozen=True, slots=True)
 class SelectedItem:
-    """One chain of curves: one bead to build."""
+    """One chain of curves: one bead to build, on `section`, the curve block's Section the chain came from (what the
+    BA Bead stores)."""
 
     curves: tuple[NXOpen.NXObject, ...]
     from_sketch: NXOpen.Sketch | None
+    section: NXOpen.Section
 
 
 def expand_selection(
@@ -707,7 +793,13 @@ def expand_selection(
             seen_chains.add(key)
             if sketch_of_curve is None:
                 sketch_of_curve = _sketch_of_every_curve(context)
-            items.append(SelectedItem(tuple(chain), _sketch_holding_all(chain, sketch_of_curve)))
+            items.append(SelectedItem(tuple(chain), _sketch_holding_all(chain, sketch_of_curve), obj))
+            _log.debug(  # TRACE (temporary)
+                "TRACE selection: Section %s rules %s; chain\n%s",
+                obj.Tag,
+                _trace_section_rules(obj),
+                "\n".join(_trace_curve_origin(context, c, sketch_of_curve) for c in chain),
+            )
     return tuple(items)
 
 
@@ -750,3 +842,69 @@ def _sketch_holding_all(chain: Sequence[NXOpen.NXObject], owners: dict[str, NXOp
             return None
         sketch = owner
     return sketch
+
+
+# TRACE (temporary) ↓
+def _trace_describe_objects(context: NxSessionContext, objects: Sequence[Any]) -> list[str]:
+    """TRACE (temporary): what a stored tag array really holds. Every probe is guarded, so the trace cannot fail."""
+    lines: list[str] = []
+    for i, obj in enumerate(objects):
+        if obj is None:
+            lines.append(f"  [{i}] None")
+            continue
+        tag = obj.Tag
+        parts = [f"  [{i}] {type(obj).__module__}.{type(obj).__name__} tag={tag}"]
+        probes = (
+            ("is Curve", lambda o=obj: isinstance(o, NXOpen.Curve)),
+            ("is IBaseCurve", lambda o=obj: isinstance(o, NXOpen.IBaseCurve)),
+            ("alive", lambda t=tag: context.is_alive(t)),
+            ("deleted", lambda t=tag: uf.is_deleted(context.uf, t)),
+            ("journal", lambda o=obj: o.JournalIdentifier),
+            ("owning part", lambda o=obj: o.OwningPart.Tag),
+            ("re-resolved", lambda t=tag: type(NXOpen.TaggedObjectManager.GetTaggedObject(t)).__name__),
+        )
+        for label, probe in probes:
+            try:
+                parts.append(f"{label}={probe()}")
+            except Exception as ex:  # noqa: BLE001 - a trace must never fail
+                parts.append(f"{label}=<{type(ex).__name__}: {ex}>")
+        lines.append(" ".join(parts))
+    return lines
+
+
+def _trace_section_rules(section: NXOpen.Section) -> str:
+    """TRACE (temporary): what the curve block put in the Section: each section data's rules and their types."""
+    try:
+        described: list[str] = []
+        for data in section.GetSectionData():
+            rules = [f"{type(r).__name__}(type {getattr(r, 'Type', '?')})" for r in data.GetRules()]
+            described.append(f"[{', '.join(rules)}]")
+        return "; ".join(described) or "(no section data)"
+    except Exception as ex:  # noqa: BLE001 - a trace must never fail
+        return f"<{type(ex).__name__}: {ex}>"
+
+
+def _trace_curve_origin(context: NxSessionContext, curve: Any, sketch_of_curve: dict[str, NXOpen.Sketch]) -> str:
+    """TRACE (temporary): one curve and what owns it: a sketch (by its geometry list), or the feature NX names."""
+    parts = [f"  {type(curve).__name__} tag {curve.Tag} '{getattr(curve, 'JournalIdentifier', '?')}'"]
+    sketch = sketch_of_curve.get(str(curve.Tag))
+    parts.append(f"sketch {sketch.Name or sketch.JournalIdentifier if sketch is not None else None}")
+    try:
+        feature = context.work_part.Features.GetAssociatedFeature(curve)
+        parts.append(f"feature {None if feature is None else feature.JournalIdentifier}")
+    except Exception as ex:  # noqa: BLE001 - a trace must never fail
+        parts.append(f"feature <{type(ex).__name__}: {ex}>")
+    return " ".join(parts)
+
+
+def _trace_stored(feature: NXOpen.Features.CustomFeature) -> str:
+    """TRACE (temporary): a BA Bead's stored Section and its curves, guarded."""
+    try:
+        section = bead_section(feature)
+        curves = [(type(c).__name__, c.Tag) for c in bead_curves(feature)]
+        return f"Section {None if section is None else section.Tag}, curves {curves}"
+    except Exception as ex:  # noqa: BLE001 - a trace must never fail
+        return f"<{type(ex).__name__}: {ex}>"
+
+
+# TRACE (temporary) ↑

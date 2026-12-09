@@ -193,11 +193,17 @@ def test_an_edit_takes_exactly_one_chain():
     assert tool.apply_blocker(part(), targets, controls(picked_spec=S1)) == view.blocking
 
 
-def test_creating_takes_any_number_of_chains():
+def test_creating_takes_exactly_one_chain():
+    """One BA Bead stores the curve block's one Section (Siemens' CompositeCurve sample)."""
     targets = [new_chain(), new_chain("Line 2", "C:2")]
-    view = logic().view(part(), targets, controls(picked_spec=S1))
-    assert view.blocking is None
-    assert view.mode == "New bead(s): 2 chain(s) selected."
+    tool = logic()
+    view = tool.view(part(), targets, controls(picked_spec=S1))
+    assert view.blocking == (
+        "One Apply creates one bead, but the curves form 2 separate chains. Keep one connected chain in the curve "
+        "block, Apply, then select the next one."
+    )
+    assert tool.apply_blocker(part(), targets, controls(picked_spec=S1)) == view.blocking
+    assert tool.view(part(), [new_chain()], controls(picked_spec=S1)).blocking is None
 
 
 def test_the_edited_bead_does_not_constrain_its_own_rebuild():

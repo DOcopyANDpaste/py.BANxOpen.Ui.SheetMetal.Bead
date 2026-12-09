@@ -71,12 +71,12 @@ Message box titles and the unexpected-error text are `NxDialogText` (BANxOpen.Fo
 
 1. Open a sheet metal part with one sheet metal body. The preferences label shows its Sheet Metal Preferences, and the
    SPEC tree lists the rows they allow. The `Select Bead Feature` block is not shown.
-2. Select two separate chains of curves. The list shows two "New bead" lines, and the direction arrow sits on the
-   first curve.
-3. Check a SPEC row. R / W / H / P RAD show its values. Show Preview previews both beads, and flipping the direction
-   flips them.
-4. Apply. Two `<SPEC>_BA Bead(n)` nodes appear, each bead formed in the sheet; the curve block is cleared. **One**
-   Ctrl+Z takes both back together with their requirement.
+2. Select two separate chains of curves. The list shows two "New bead" lines, and Apply is blocked: one Apply creates
+   one bead.
+3. Keep one chain. Check a SPEC row. R / W / H / P RAD show its values; the direction arrow sits on the first curve.
+   Show Preview previews the bead, and flipping the direction flips it.
+4. Apply. A `<SPEC>_BA Bead(n)` node appears, the bead formed in the sheet; the curve block is empty again. **One**
+   Ctrl+Z takes it back together with its requirement. Information lists its parents.
 5. Select a chain that already carries a bead. The line is an error pointing to Edit with Rollback, and Apply is
    blocked.
 6. Right-click a BA Bead → Edit with Rollback. This dialog opens with the bead's curves, its SPEC radio and checked
@@ -85,7 +85,8 @@ Message box titles and the unexpected-error text are `NxDialogText` (BANxOpen.Fo
    as it was.
 8. Edit the parent curve of a BA Bead. The bead follows.
 9. Save, exit NX, start NX, open the part. It updates with no error; the log shows the BA Bead class registered once.
-10. Delete a line from the list. Its curves leave the curve block.
+   Edit with Rollback on a BA Bead still shows its curves.
+10. Delete a line from the list. The curve block starts over, empty.
 11. Draw a sketch on the fly in the curve block, then cancel it. The dialog keeps working, and the SPEC tree is not
     empty.
 12. Close the dialog with a preview showing. The preview goes. After closing, the syslog has no errors.

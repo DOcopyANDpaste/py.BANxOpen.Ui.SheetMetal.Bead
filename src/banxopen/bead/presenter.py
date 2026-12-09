@@ -39,6 +39,7 @@ class Tool(Protocol):
     @property
     def is_editing(self) -> bool: ...
     def initial_curve_sections(self) -> Sequence[Any]: ...
+    def empty_curve_sections(self) -> Sequence[Any]: ...
     def selection_changed(self, curve_block_objects: Sequence[Any], controls: BeadControls) -> BeadView: ...
     def controls_changed(self, controls: BeadControls, *, bead_spec_changed: bool = False) -> BeadView: ...
     def delete_lines(self, indices: Sequence[int]) -> BlockContents: ...
@@ -59,7 +60,6 @@ class View(Protocol):
     def preview_on(self) -> bool: ...
     def curve_objects(self) -> list[Any]: ...
     def set_curve_sections(self, sections: Sequence[Any]) -> None: ...
-    def clear_selection(self) -> None: ...
     def show_specs(self, columns: Sequence[Column], rows: Sequence[TreeRow[BeadSpecRow]]) -> None: ...
     def check_spec(self, picked: BeadSpecRow | None) -> None: ...
     def verify_checks(self, picked: BeadSpecRow | None, when: str) -> None: ...
@@ -133,14 +133,14 @@ class BeadPresenter:
     # ---- Dialog callbacks ----
 
     def on_initialize(self) -> None:
-        """Reads the part; in edit mode the curve block starts with the edited bead's curves. The SPEC tree waits for
-        `on_shown`: NX refuses tree columns until the dialog is shown, and so does the message the view may carry.
-        A Reset re-runs this, which puts the edited bead's curves back."""
+        """Reads the part and gives the curve block its Section, as Siemens' CompositeCurve dialog does in initialize:
+        a new empty one to create, the edited bead's own one to edit. The SPEC tree waits for `on_shown`: NX refuses
+        tree columns until the dialog is shown, and so does the message the view may carry. A Reset re-runs this,
+        which puts the edited bead's Section back."""
 
         def open_tool() -> None:
             self._render(self._tool.open(self._controls(), self._edited), notify=False)
-            if self._tool.is_editing:
-                self._view.set_curve_sections(self._tool.initial_curve_sections())
+            self._view.set_curve_sections(self._tool.initial_curve_sections())
 
         self._open_error = None
         failure = self._guard("initialize", open_tool)
@@ -164,8 +164,10 @@ class BeadPresenter:
         self._guard("selection", self._selection_changed)
 
     def on_clear(self) -> None:
+        """The curve block starts over on a new empty Section."""
+
         def clear() -> None:
-            self._view.clear_selection()
+            self._view.set_curve_sections(self._tool.empty_curve_sections())
             self._selection_changed()
 
         self._guard("Clear Selection", clear)
@@ -196,7 +198,7 @@ class BeadPresenter:
         self._guard("SPEC tree check", check)
 
     def on_lines_deleted(self, indices: Sequence[int]) -> None:
-        """The selection list's delete button: the lines' chains leave the curve block."""
+        """The selection list's delete button: the curve block starts over (`BeadTool.delete_lines`)."""
 
         def delete() -> None:
             if not indices:
@@ -208,9 +210,9 @@ class BeadPresenter:
         self._guard("delete from selection", delete)
 
     def on_apply(self) -> int:
-        """Nonzero keeps the dialog open. OK runs this too. After creating, the curve block is emptied: its curves now
-        carry beads, and Apply again would be refused. The beads are committed by then, so a failure redrawing the
-        dialog afterwards is logged and redrawn from, never reported as a failed Apply."""
+        """Nonzero keeps the dialog open. OK runs this too. After creating, the curve block gets a new empty Section:
+        the one it filled is the new bead's input now. The bead is committed by then, so a failure redrawing the dialog
+        afterwards is logged and redrawn from, never reported as a failed Apply."""
         if self._open_error is not None:
             self._report_open_failure()
             return 1
@@ -221,7 +223,7 @@ class BeadPresenter:
 
         def refresh() -> None:
             if not self._tool.is_editing:
-                self._view.clear_selection()
+                self._view.set_curve_sections(self._tool.empty_curve_sections())
             self._selection_changed()  # the part was read again
 
         self._guard("refresh after Apply", refresh)
