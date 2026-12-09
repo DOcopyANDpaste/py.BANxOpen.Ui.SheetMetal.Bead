@@ -43,6 +43,12 @@ HEIGHT = "double_H"
 DIE_RADIUS = "double_PRAD"
 DIRECTION = "direction0"
 PREVIEW_TOGGLE = "togglePreview"
+BEAD_IMAGE = "BeadImage"
+"""A label whose balloon tooltip shows the bead illustration (it replaced the old drawing area)."""
+
+BEAD_IMAGE_FILE = "BeadIllustration.bmp"
+"""The illustration, static for now: one image for every SPEC. Deployed beside BLOCKUI_BEAD.dlx in `application\\`,
+where NX finds it by name as it finds the .dlx."""
 
 
 class BeadDialogView:
@@ -60,6 +66,7 @@ class BeadDialogView:
         self._doubles = [self._find(i) for i in (RADIUS, WIDTH, HEIGHT, DIE_RADIUS)]
         self._direction = self._find(DIRECTION)
         self._preview = self._find(PREVIEW_TOGGLE)
+        self._bead_image = self._find(BEAD_IMAGE)
         self._specs: TreeBinding[BeadSpecRow] | None = TreeBinding(self._tree) if self._tree is not None else None
         self._last_specs: tuple[Sequence[Column], Sequence[TreeRow[BeadSpecRow]]] | None = None
 
@@ -74,6 +81,7 @@ class BeadDialogView:
         curves, selection_list = self._curves, self._list
         text = self._text
         self._hide_obsolete_feature_block()
+        self._show_bead_image(BEAD_IMAGE_FILE)
         if curves is not None:
             _try("super_section0 label", lambda: setattr(curves, "LabelString", text.select_curves))
             _try("super_section0 tooltip", lambda: setattr(curves, "ToolTip", text.select_curves_tip))
@@ -109,6 +117,24 @@ class BeadDialogView:
             return
         _log.info("BLOCKUI_BEAD.dlx still has '%s'; it is hidden. Remove it in the Styler.", OBSOLETE_BEAD_FEATURES)
         _try("selection0 hidden", lambda: setattr(block, "Show", False))
+
+    def _show_bead_image(self, image: str) -> None:
+        """The illustration in `BeadImage`'s balloon tooltip. Set through the block's property list (the Styler's
+        `BalloonTooltipImage`), so a value can be assigned at run time. A missing block or a refused image only loses
+        the picture: logged, not shown."""
+        block = self._bead_image
+        if block is None:
+            return
+
+        def assign() -> None:
+            properties = block.GetProperties()
+            try:
+                properties.SetString("BalloonTooltipImage", image)
+            finally:
+                properties.Dispose()
+            _log.debug("Bead image: '%s' set on %s's balloon tooltip.", image, BEAD_IMAGE)
+
+        _try(f"{BEAD_IMAGE} balloon tooltip image '{image}'", assign)
 
     def mark_shown(self) -> None:
         """From here on the tree accepts columns and rows."""

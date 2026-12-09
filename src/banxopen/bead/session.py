@@ -551,10 +551,13 @@ class BeadCustomFeatureService:
         _log.debug("TRACE create: writing curves %s", [(type(c).__name__, c.Tag) for c in chain])
         committed = commit_custom_feature(part, None, data)
         if committed.value is not None:
-            _log.debug(
-                "TRACE create: read back after commit %s",
-                [(type(c).__name__, None if c is None else c.Tag) for c in bead_curves(committed.value)],
-            )
+            try:
+                read_back: object = [
+                    (type(c).__name__, None if c is None else c.Tag) for c in bead_curves(committed.value)
+                ]
+            except Exception as ex:  # noqa: BLE001 - a trace must never fail
+                read_back = f"<{type(ex).__name__}: {ex}>"
+            _log.debug("TRACE create: read back after commit %s", read_back)
         return self._checked(committed)
         # TRACE (temporary) ↑
 
