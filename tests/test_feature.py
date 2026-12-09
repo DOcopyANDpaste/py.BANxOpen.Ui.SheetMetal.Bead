@@ -74,12 +74,17 @@ def test_apply_fails_a_ba_bead_committed_without_its_native_bead():
         assert service._checked(OperationResult.success(built)).value is built
 
 
-def test_the_core_builds_from_the_stored_curves_and_refuses_none():
-    """The BA Bead stores its curves (a tag array), not a Section NX would have to re-evaluate after a rollback."""
+def test_the_core_builds_from_the_stored_sections_curves_and_refuses_none(monkeypatch: pytest.MonkeyPatch):
+    """The BA Bead stores the curve block's Section (Siemens' CompositeCurve sample); the core takes its curves."""
     with fake_nxopen():
         feature = importlib.import_module("banxopen.bead.feature")
         error = importlib.import_module("banxopen.foundation").CustomFeatureError
         curve = SimpleNamespace(Tag=7)
-        assert feature._input_curves([None, curve]) == [curve]
-        with pytest.raises(error, match="curves are missing"):
-            feature._input_curves([])
+        given = {"full": [curve], "empty": []}
+        monkeypatch.setattr(feature, "section_curves", lambda section: given[section.name])
+
+        assert feature._input_curves(SimpleNamespace(name="full", Tag=1)) == [curve]
+        with pytest.raises(error, match="gives no curves"):
+            feature._input_curves(SimpleNamespace(name="empty", Tag=2))
+        with pytest.raises(error, match="Section is missing"):
+            feature._input_curves(None)

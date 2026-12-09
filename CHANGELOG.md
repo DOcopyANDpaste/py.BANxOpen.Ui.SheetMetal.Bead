@@ -6,6 +6,9 @@ The first release of the Bead tool to users. From here on, versions follow seman
 
 ### In this release
 - **The BA Bead custom feature.** Each bead is an NX custom feature, BA Bead, that owns one native sheet metal Bead. It shows as one `<SPEC>_BA Bead(n)` node and is changed with Edit with Rollback, which opens this dialog on that bead with its curves, SPEC and flip; Cancel is NX's own rollback.
+- **A BA Bead stores the Section the curve block filled,** as Siemens' installed CompositeCurve (Python) and PatternCurve (C++) samples do: the dialog hands the block a new empty Section on open, Apply stores it in the bead (a tag attribute with MandatoryInput), and Edit with Rollback hands the bead's own Section back to the block to edit in place. This replaces the development builds' tag array of curves, which read back as nulls in Edit with Rollback on NX 2606 ("First parameter is invalid" on open); recreate BA Beads made with it.
+- **One bead per Apply.** The curves must form one connected chain, in create mode as in edit; more blocks Apply. Clear Selection, a deleted list line and a successful Apply give the curve block a new empty Section.
+- **The bead illustration** shows as the `BeadImage` label's balloon tooltip (`BeadIllustration.bmp`, deployed beside the .dlx; static for now).
 - **One-folder deployment,** as Material Assignment: the launchers (`Bead.py`, and `BeadCore.py` for the core library) put `<folder>\lib` first on `sys.path`.
 - **Depends on** `banxopen-foundation>=1.1,<2` and `banxopen-sheetmetal>=2.0,<3`.
 

@@ -23,7 +23,7 @@ class UiText:
     title = "Bead"
 
     select_curves = "Select Curves or Sketch"
-    select_curves_tip = "Each connected chain of curves becomes one bead; draw a sketch on the fly if needed"
+    select_curves_tip = "One connected chain of curves per bead; draw a sketch on the fly if needed"
 
     def open_failed(self, detail: str) -> str:
         return (
@@ -125,6 +125,12 @@ class BeadText:
         return (
             f"Bead '{bead}' is one bead, but the curves form {chains} separate chains. Keep one connected chain, and "
             "create the other beads as new ones."
+        )
+
+    def create_takes_one_chain(self, chains: int) -> str:
+        return (
+            f"One Apply creates one bead, but the curves form {chains} separate chains. Keep one connected chain in "
+            "the curve block, Apply, then select the next one."
         )
 
     def uncovered_item(self, spec: str, bead: str, coverage: str) -> str:

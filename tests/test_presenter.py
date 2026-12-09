@@ -53,6 +53,7 @@ class FakeTool:
         self.closed = False
         self.fail_next = False
         self.edited = None
+        self.empties = 0
 
     def _view(self, controls, info=None):
         if self.fail_next:
@@ -72,7 +73,11 @@ class FakeTool:
         return self.edited is not None
 
     def initial_curve_sections(self):
-        return (f"copy of {self.edited}",) if self.edited is not None else ()
+        return (f"section of {self.edited}",) if self.edited is not None else self.empty_curve_sections()
+
+    def empty_curve_sections(self):
+        self.empties += 1
+        return (f"empty section {self.empties}",)
 
     def selection_changed(self, curve_block_objects, controls):
         self.calls.append(("selection_changed", tuple(curve_block_objects), controls))
@@ -140,9 +145,6 @@ class FakeView:
     def set_curve_sections(self, sections):
         self.curves = list(sections)
 
-    def clear_selection(self):
-        self.set_curve_sections(())
-
     def show_specs(self, columns, rows):
         self.tree = list(rows)
         self.tree_builds += 1
@@ -197,7 +199,8 @@ def test_initialize_reads_the_part_and_dialog_shown_fills_the_tree():
     assert view.tree is not None
     assert [r.text for r in view.tree] == ["B1005010-1", "B1005010-2"]
     assert tool.calls[0][0] == "open" and tool.calls[1][0] == "selection_changed"
-    assert tool.calls[1][1] == ("c1",)
+    # Creating, the curve block starts on a new empty Section of ours (Siemens' CompositeCurve sample).
+    assert tool.calls[1][1] == ("empty section 1",)
 
 
 def test_the_message_from_open_is_shown_once_the_dialog_is_up():
@@ -286,23 +289,23 @@ def test_deleting_lines_sets_the_curve_block_from_the_tool_then_refreshes():
     assert tool.calls[-1][0] == "selection_changed"
 
 
-def test_clear_empties_the_curve_block():
+def test_clear_gives_the_curve_block_a_new_empty_section():
     p, tool, _, _ = started()
 
     p.on_clear()
 
-    assert tool.calls[-1][1] == ()
+    assert tool.calls[-1][1] == ("empty section 2",)
 
 
-def test_apply_shows_the_librarys_message_clears_the_created_curves_and_rereads():
+def test_apply_shows_the_librarys_message_gives_the_block_a_new_section_and_rereads():
     p, tool, view, messenger = started()
 
     assert p.on_apply() == 0
 
     result, message = messenger.shown[-1]
     assert result.ok and message == "Bead(s) created/updated."
-    assert view.curves == []  # they carry beads now: Apply again would be refused
-    assert tool.calls[-1][:2] == ("selection_changed", ())
+    assert view.curves == ["empty section 2"]  # the one it filled is the new bead's input now
+    assert tool.calls[-1][:2] == ("selection_changed", ("empty section 2",))
 
 
 def test_a_failure_redrawing_after_a_successful_apply_does_not_report_the_apply_as_failed():
@@ -324,19 +327,21 @@ def test_a_spec_click_checks_the_tree_after_the_preview_and_the_next_callback_ch
     assert (B, "before [direction / preview]") in view.verified
 
 
-def test_creating_opens_the_tool_with_no_edited_bead_and_an_untouched_curve_block():
+def test_creating_opens_the_tool_with_no_edited_bead_and_a_new_empty_section():
     _, tool, view, _ = started()
 
     assert tool.calls[0][2] is None
-    assert view.curves == ["c1"]
+    assert view.curves == ["empty section 1"]
 
 
-def test_editing_opens_the_tool_on_the_bead_and_seeds_the_curve_block_with_its_curves():
+def test_editing_opens_the_tool_on_the_bead_and_gives_the_block_its_own_section():
+    """As Siemens' CompositeCurve dialog: the stored Section itself, for the block to edit in place."""
     _, tool, view, _ = started(edited="BA Bead(3)")
 
     assert tool.calls[0][2] == "BA Bead(3)"
-    assert view.curves == ["copy of BA Bead(3)"]
-    assert tool.calls[1][:2] == ("selection_changed", ("copy of BA Bead(3)",))
+    assert view.curves == ["section of BA Bead(3)"]
+    assert tool.calls[1][:2] == ("selection_changed", ("section of BA Bead(3)",))
+    assert tool.empties == 0
 
 
 def test_a_flip_the_library_restores_is_written_to_the_direction_block():
@@ -350,13 +355,14 @@ def test_a_flip_the_library_restores_is_written_to_the_direction_block():
     assert view.flip is True
 
 
-def test_an_edit_apply_keeps_the_curves():
+def test_an_edit_apply_keeps_the_beads_section_in_the_block():
     p, tool, view, _ = started(edited="BA Bead(3)")
 
     assert p.on_apply() == 0
 
-    assert view.curves == ["copy of BA Bead(3)"]
-    assert tool.calls[-1][:2] == ("selection_changed", ("copy of BA Bead(3)",))
+    assert view.curves == ["section of BA Bead(3)"]
+    assert tool.calls[-1][:2] == ("selection_changed", ("section of BA Bead(3)",))
+    assert tool.empties == 0
 
 
 def test_a_blocked_apply_keeps_the_dialog_open_with_the_librarys_reason():

@@ -173,9 +173,6 @@ class BeadDialogView:
         if self._curves is not None:
             self._curves.SetSelectedObjects(list(sections))
 
-    def clear_selection(self) -> None:
-        self.set_curve_sections(())
-
     def set_selection_lines(self, lines: Sequence[str]) -> None:
         if self._list is not None:
             self._list.SetListItems(list(lines))

@@ -180,8 +180,8 @@ class _Specs:
 @dataclass(slots=True)
 class BeadToolLogic:
     """Holds what one dialog session has worked out (the loaded bead SPEC, unresolved stamps, the last info shown).
-    `editing` is the label of the BA Bead the dialog was opened on by Edit with Rollback, None when it creates beads:
-    an edit takes exactly one chain, since one custom feature holds one bead."""
+    `editing` is the label of the BA Bead the dialog was opened on by Edit with Rollback, None when it creates a bead.
+    Either way Apply takes exactly one chain: one custom feature holds one bead, on the curve block's one Section."""
 
     validator: BeadSpecValidator
     find_family: FamilyLookup
@@ -428,8 +428,12 @@ class BeadToolLogic:
         broken = next((t for t in targets if t.chain_error is not None), None)
         if broken is not None:
             return mode, text.cannot_be_one_bead(broken.label, broken.chain_error)
-        if self.editing is not None and len(targets) > 1:
-            return mode, text.edit_takes_one_chain(self.editing, len(targets))
+        if len(targets) > 1:
+            # One BA Bead stores the one Section the curve block filled (Siemens' CompositeCurve sample), so it holds
+            # one chain; a Section split up in code is what Edit with Rollback could not re-evaluate.
+            if self.editing is not None:
+                return mode, text.edit_takes_one_chain(self.editing, len(targets))
+            return mode, text.create_takes_one_chain(len(targets))
         if picked is None:
             return text.mode_choose_spec, None
         profile = part.profile
