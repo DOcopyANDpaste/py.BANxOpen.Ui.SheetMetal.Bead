@@ -237,6 +237,10 @@ def _session_context() -> NxSessionContext:
 def _input_curves(curves: list[NXOpen.NXObject]) -> list[NXOpen.NXObject]:
     """The custom feature's stored curves, as the native bead takes them. Nothing is evaluated: a stored Section
     could not be re-evaluated once NX had rolled the model back (`Missing section string`)."""
+    _log.debug(  # TRACE (temporary)
+        "TRACE core input curves: %s",
+        [(type(c).__name__, None if c is None else c.Tag) for c in curves],
+    )
     present = [c for c in curves if c is not None]
     if not present:
         raise CustomFeatureError("Its curves are missing (deleted, or none were stored).")

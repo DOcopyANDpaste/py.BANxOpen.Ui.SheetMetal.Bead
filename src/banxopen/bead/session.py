@@ -67,6 +67,7 @@ from banxopen.sheetmetal.nx_beads import (
     bead_curves,
     feature_label,
     internal_bead,
+    is_bead_feature,  # TRACE (temporary)
     section_curves,
 )
 
@@ -137,6 +138,21 @@ class BeadTool:
                 raise
             _log.warning(self._text.standards_unlistable(str(ex)))
         self._read_part()
+        # TRACE (temporary) ↓ every BA Bead's stored curves, outside (create) and inside (edit) the rollback
+        for f in self._context.work_part.Features:
+            if is_bead_feature(f):
+                try:
+                    stored: object = [(type(c).__name__, None if c is None else c.Tag) for c in bead_curves(f)]
+                except NXOpen.NXException as ex:
+                    stored = f"<{nx_error_detail(ex)}>"
+                _log.debug(
+                    "TRACE open (%s): '%s' tag %s stores %s",
+                    "edit" if edited is not None else "create",
+                    feature_label(f),
+                    f.Tag,
+                    stored,
+                )
+        # TRACE (temporary) ↑
         if edited is None:
             self._sync_requirements()
         else:
@@ -176,6 +192,32 @@ class BeadTool:
         if not chain:
             _log.error("Bead '%s' stores no curves.", feature_label(self._edited))
             return ()
+        # TRACE (temporary) ↓ what the stored tag array holds in edit, and what else could supply the curves
+        _log.debug(
+            "TRACE edit curves of '%s' (tag %s, owning part %s; work part %s): %d stored\n%s",
+            feature_label(self._edited),
+            self._edited.Tag,
+            self._edited.OwningPart.Tag,
+            self._context.work_part.Tag,
+            len(chain),
+            "\n".join(_trace_describe_objects(self._context, chain)),
+        )
+        attribute = self._edited.FeatureData.CustomTagArrayAttributeByName(CURVES)
+        _log.debug(
+            "TRACE curves attribute: %s, members %s",
+            type(attribute).__name__,
+            [m for m in dir(attribute) if not m.startswith("_")],
+        )
+        for owner in (self._edited, internal_bead(self._edited)):
+            if owner is None:
+                _log.debug("TRACE the edited bead has no internal native bead")
+                continue
+            try:
+                parents: object = [(type(p).__name__, p.JournalIdentifier, p.Tag) for p in owner.GetParents()]
+            except Exception as ex:  # noqa: BLE001 - a trace must never fail
+                parents = f"<{type(ex).__name__}: {ex}>"
+            _log.debug("TRACE parents of %s: %s", owner.JournalIdentifier, parents)
+        # TRACE (temporary) ↑
         section = create_curve_section(self._context.work_part, chain)
         self._block_sections.append(section)
         return (section,)
@@ -505,7 +547,16 @@ class BeadCustomFeatureService:
         except NXOpen.NXException as ex:
             _log.error("The BA Bead's data could not be created: %s", nx_error_detail(ex))
             return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, nx_error_detail(ex))
-        return self._checked(commit_custom_feature(part, None, data))
+        # TRACE (temporary) ↓ what is written, and what reads back straight after the commit
+        _log.debug("TRACE create: writing curves %s", [(type(c).__name__, c.Tag) for c in chain])
+        committed = commit_custom_feature(part, None, data)
+        if committed.value is not None:
+            _log.debug(
+                "TRACE create: read back after commit %s",
+                [(type(c).__name__, None if c is None else c.Tag) for c in bead_curves(committed.value)],
+            )
+        return self._checked(committed)
+        # TRACE (temporary) ↑
 
     def edit(
         self,
@@ -750,3 +801,34 @@ def _sketch_holding_all(chain: Sequence[NXOpen.NXObject], owners: dict[str, NXOp
             return None
         sketch = owner
     return sketch
+
+
+# TRACE (temporary) ↓
+def _trace_describe_objects(context: NxSessionContext, objects: Sequence[Any]) -> list[str]:
+    """TRACE (temporary): what a stored tag array really holds. Every probe is guarded, so the trace cannot fail."""
+    lines: list[str] = []
+    for i, obj in enumerate(objects):
+        if obj is None:
+            lines.append(f"  [{i}] None")
+            continue
+        tag = obj.Tag
+        parts = [f"  [{i}] {type(obj).__module__}.{type(obj).__name__} tag={tag}"]
+        probes = (
+            ("is Curve", lambda o=obj: isinstance(o, NXOpen.Curve)),
+            ("is IBaseCurve", lambda o=obj: isinstance(o, NXOpen.IBaseCurve)),
+            ("alive", lambda t=tag: context.is_alive(t)),
+            ("deleted", lambda t=tag: uf.is_deleted(context.uf, t)),
+            ("journal", lambda o=obj: o.JournalIdentifier),
+            ("owning part", lambda o=obj: o.OwningPart.Tag),
+            ("re-resolved", lambda t=tag: type(NXOpen.TaggedObjectManager.GetTaggedObject(t)).__name__),
+        )
+        for label, probe in probes:
+            try:
+                parts.append(f"{label}={probe()}")
+            except Exception as ex:  # noqa: BLE001 - a trace must never fail
+                parts.append(f"{label}=<{type(ex).__name__}: {ex}>")
+        lines.append(" ".join(parts))
+    return lines
+
+
+# TRACE (temporary) ↑
