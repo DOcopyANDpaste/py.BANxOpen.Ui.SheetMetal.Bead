@@ -18,6 +18,7 @@ from banxopen.bead.feature import BeadFormulas, configure_new_bead, destroy_sect
 from banxopen.foundation import OperationResult
 from banxopen.foundation.nx import NxSessionContext, nx_error_detail
 from banxopen.sheetmetal import BeadFeatureParameter, BeadSettings, BeadSpecRow, SheetMetalCodes
+from banxopen.sheetmetal.nx import inches_to_part
 
 _log = logging.getLogger(__name__)
 
@@ -38,7 +39,14 @@ class BeadPreview:
         builder, self._builder = self._builder, None
         if builder is None:
             return
-        if _builder_gone(self._context, builder):
+        gone = _builder_gone(self._context, builder)
+        _log.debug(  # TRACE (temporary)
+            "TRACE preview close: builder already gone %s; its Section %s alive %s",
+            gone,
+            None if self._section is None else self._section.Tag,
+            self._section is not None and self._context.is_alive(self._section.Tag),
+        )
+        if gone:
             _log.info("A bead preview was already removed by NX (the dialog's undo on Cancel deletes its builder).")
         else:
             for step, action in (
@@ -82,14 +90,26 @@ class BeadPreviewService:
             return OperationResult.fail(SheetMetalCodes.BEAD_BUILDER_CREATE_FAILED, nx_error_detail(ex))
         section: NXOpen.Section | None = None
         try:
-            value = self._settings.spec_value_for
+            part = self._context.work_part
+
+            def literal(parameter: BeadFeatureParameter) -> str:
+                """The SPEC's value (inches) in the part's units: a literal formula is read in the part's units."""
+                return repr(inches_to_part(part, self._settings.spec_value_for(spec, parameter)))
+
             formulas = BeadFormulas(
-                repr(value(spec, BeadFeatureParameter.HEIGHT)),
-                repr(value(spec, BeadFeatureParameter.RADIUS)),
-                repr(value(spec, BeadFeatureParameter.DIE_RADIUS)),
+                literal(BeadFeatureParameter.HEIGHT),
+                literal(BeadFeatureParameter.RADIUS),
+                literal(BeadFeatureParameter.DIE_RADIUS),
             )
-            section = configure_new_bead(self._context.work_part, bead, chain, flipped, formulas)
+            section = configure_new_bead(part, bead, chain, flipped, formulas)
             invalid = validation_problem(self._context.uf, bead)
+            _log.debug(  # TRACE (temporary)
+                "TRACE preview: code-built Section %s (dumb curve rule) over %s, formulas %s, validation %s",
+                section.Tag,
+                [(type(c).__name__, c.Tag, c.JournalIdentifier) for c in chain],
+                formulas,
+                invalid or "ok",
+            )
             if invalid is not None:
                 BeadPreview(self._context, bead, section).close()
                 return OperationResult.fail(SheetMetalCodes.BEAD_VALIDATION_FAILED, invalid)

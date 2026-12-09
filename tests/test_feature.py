@@ -74,6 +74,33 @@ def test_apply_fails_a_ba_bead_committed_without_its_native_bead():
         assert service._checked(OperationResult.success(built)).value is built
 
 
+class _FakeExpressions(list):
+    """Stands in for NXOpen.ExpressionCollection: iterable, and records what is created with which unit."""
+
+    def CreateNumberExpression(self, text: str, unit: Any) -> Any:  # noqa: N802  (NX's name)
+        name, formula = text.split("=", 1)
+        created = SimpleNamespace(Name=name, formula=formula, unit=unit, IsNoEdit=False)
+        self.append(created)
+        return created
+
+
+def test_the_spec_expressions_are_written_in_inches_whatever_the_parts_units():
+    """A metric part's base length unit is mm; SPEC values are inches. NX converts an Inch expression on use."""
+    with fake_nxopen():
+        session = importlib.import_module("banxopen.bead.session")
+        units = SimpleNamespace(FindObject=lambda name: f"unit {name}", GetBase=lambda measure: "unit MilliMeter")
+        part = SimpleNamespace(Expressions=_FakeExpressions(), UnitCollection=units)
+
+        made = session.ensure_spec_expressions(SimpleNamespace(work_part=part), "BAPS", "B1005010-3", 0.0625, 0.25, 0.1)
+
+        assert [(e.Name, e.formula, e.unit) for e in (made.depth, made.radius, made.die_radius)] == [
+            ("Bead_B1005010_3_Depth", "0.0625", "unit Inch"),
+            ("Bead_B1005010_3_Radius", "0.25", "unit Inch"),
+            ("Bead_B1005010_3_DieRadius", "0.1", "unit Inch"),
+        ]
+        assert all(e.IsNoEdit for e in part.Expressions)
+
+
 def test_the_core_builds_from_the_stored_sections_curves_and_refuses_none(monkeypatch: pytest.MonkeyPatch):
     """The BA Bead stores the curve block's Section (Siemens' CompositeCurve sample); the core takes its curves."""
     with fake_nxopen():

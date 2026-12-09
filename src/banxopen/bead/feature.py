@@ -60,6 +60,7 @@ from banxopen.sheetmetal.nx_beads import (
     SECTION,
     BeadAttributes,
     bead_curves,
+    expression_in_inches,
     section_curves,
 )
 
@@ -160,6 +161,7 @@ def validation_problem(uf_session: Any, bead: Any) -> str | None:
 
 def register_bead_core() -> None:
     """`application/BeadCore.py`'s `main`: registers the BA Bead update callbacks for this NX session."""
+    _log.debug("TRACE core library code: %s", trace_code_origin())  # TRACE (temporary)
     register_custom_feature_class(
         BEAD_CF_CLASS,
         pre_update=_pre_update,
@@ -184,6 +186,11 @@ def _create_native_bead(custom_feature: NXOpen.Features.CustomFeature) -> NXOpen
     try:
         section = configure_new_bead(part, builder, _input_curves(values[SECTION]), bool(values[FLIPPED]), formulas)
         problem = validation_problem(_session_context().uf, builder)
+        _log.debug(  # TRACE (temporary)
+            "TRACE core native bead: code-built Section %s (dumb curve rule), validation %s",
+            section.Tag,
+            problem or "ok",
+        )
         if problem is not None:
             raise CustomFeatureError(problem)
         feature = builder.CommitFeature()
@@ -233,7 +240,10 @@ def _information(event: Any) -> None:
             stamp.standard_id,
             stamp.spec_id,
             {
-                name: (values[name].RightHandSide, format_short(values[name].Value))
+                name: (
+                    values[name].RightHandSide,
+                    format_short(expression_in_inches(custom_feature.OwningPart, values[name])),
+                )
                 for name in (HEIGHT, RADIUS, DIE_RADIUS)
             },
             bool(values[FLIPPED]),
@@ -262,6 +272,19 @@ def _input_curves(section: Any) -> list[NXOpen.NXObject]:
     if not curves:
         raise CustomFeatureError("Its input Section gives no curves (they were deleted, or none were selected).")
     return curves
+
+
+def trace_code_origin() -> str:
+    """TRACE (temporary): which files this interpreter's BA Bead code was loaded from, and the schema it reads with.
+    The core library and the dialog each load their own copy, and the core library keeps its copy for the whole NX
+    session."""
+    import sys
+
+    files = {
+        name: getattr(sys.modules.get(name), "__file__", "?")
+        for name in ("banxopen.bead.feature", "banxopen.sheetmetal.nx_beads", "banxopen.foundation")
+    }
+    return f"{files}; BEAD_SCHEMA attributes {[a.name for a in BEAD_SCHEMA.attributes]}"
 
 
 # ---- For the dialog ----

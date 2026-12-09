@@ -24,7 +24,7 @@ import NXOpen
 import NXOpen.Features
 
 from banxopen.bead import uf
-from banxopen.bead.feature import create_block_section, destroy_section
+from banxopen.bead.feature import create_block_section, destroy_section, trace_code_origin
 from banxopen.bead.logic import BeadBody, BeadControls, BeadPart, BeadTarget, BeadToolLogic, BeadView, chain_error
 from banxopen.bead.preview import BeadPreview, BeadPreviewService
 from banxopen.bead.text import BeadText
@@ -55,7 +55,7 @@ from banxopen.sheetmetal import (
     is_spec_data_failure,
     resolve_beads_on_body,
 )
-from banxopen.sheetmetal.nx import SheetMetalServices, read_body_profile
+from banxopen.sheetmetal.nx import SheetMetalServices, inch_unit, read_body_profile
 from banxopen.sheetmetal.nx_beads import (
     BEAD_SCHEMA,
     DIE_RADIUS,
@@ -132,6 +132,7 @@ class BeadTool:
         Cancel rolls back to. An undo mark or update of ours in between erased those marks in NX 2606, so Cancel
         could not restore the bead. The SPEC and the flip come from the bead."""
         self._edited = edited
+        _log.debug("TRACE dialog code: %s", trace_code_origin())  # TRACE (temporary)
         self._logic.editing = feature_label(edited) if edited is not None else None
         try:
             self._standards = tuple(self._services.spec_cache.list_standards())
@@ -291,9 +292,18 @@ class BeadTool:
 
     def close(self) -> None:
         """Removes any live preview and the empty Sections handed to the curve block that no bead took."""
+        alive = self._context.is_alive
+        _log.debug(  # TRACE (temporary)
+            "TRACE close: %d preview(s) open; our curve block Sections %s",
+            len(self._previews),
+            [(s.Tag, alive(s.Tag)) for s in self._block_sections],
+        )
         self._close_previews()
         for section in self._block_sections:
             destroy_section(self._context, section)
+        _log.debug(  # TRACE (temporary)
+            "TRACE close done: Sections still alive %s", [s.Tag for s in self._block_sections if alive(s.Tag)]
+        )
         self._block_sections.clear()
 
     # ---- the part ----
@@ -551,6 +561,7 @@ class BeadCustomFeatureService:
             )
         except NXOpen.NXException as ex:
             _log.error("The BA Bead's data could not be created: %s", nx_error_detail(ex))
+            _log.debug("TRACE create failed at:", exc_info=ex)  # TRACE (temporary): the exact NX call
             return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, nx_error_detail(ex))
         # TRACE (temporary) ↓ what is written, and what reads back straight after the commit
         _log.debug(
@@ -593,6 +604,7 @@ class BeadCustomFeatureService:
             _log.error(
                 "The BA Bead '%s' could not be edited: %s", custom_feature.JournalIdentifier, nx_error_detail(ex)
             )
+            _log.debug("TRACE edit failed at:", exc_info=ex)  # TRACE (temporary): the exact NX call
             return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, nx_error_detail(ex))
         committed = commit_custom_feature(part, custom_feature)
         if committed.value is not None:  # TRACE (temporary)
@@ -687,7 +699,7 @@ def ensure_spec_expressions(
     """One named user expression per SPEC value, `Bead_<SPEC>_Depth/_Radius/_DieRadius`, shared by every bead on the
     SPEC. Expressions an earlier version named `Bead_<Standard>_<SPEC>_*` are renamed in place, so beads bound to
     them keep their link. Locked against hand edits: a value typed over would put every bead on the SPEC off-spec."""
-    unit = context.work_part.UnitCollection.GetBase("Length")
+    unit = inch_unit(context.work_part)  # SPEC values are inches whatever the part's units; NX converts on use
     prefix, legacy = f"Bead_{_token(spec_id)}", f"Bead_{_sanitize(standard_id)}_{_sanitize(spec_id)}"
     return SpecExpressions(
         _ensure_named(context, f"{prefix}_Depth", f"{legacy}_Depth", depth, unit),
@@ -782,6 +794,12 @@ def expand_selection(
             if sketch_of_curve is None:
                 sketch_of_curve = _sketch_of_every_curve(context)
             items.append(SelectedItem(tuple(chain), _sketch_holding_all(chain, sketch_of_curve), obj))
+            _log.debug(  # TRACE (temporary)
+                "TRACE selection: Section %s rules %s; chain\n%s",
+                obj.Tag,
+                _trace_section_rules(obj),
+                "\n".join(_trace_curve_origin(context, c, sketch_of_curve) for c in chain),
+            )
     return tuple(items)
 
 
@@ -852,6 +870,31 @@ def _trace_describe_objects(context: NxSessionContext, objects: Sequence[Any]) -
                 parts.append(f"{label}=<{type(ex).__name__}: {ex}>")
         lines.append(" ".join(parts))
     return lines
+
+
+def _trace_section_rules(section: NXOpen.Section) -> str:
+    """TRACE (temporary): what the curve block put in the Section: each section data's rules and their types."""
+    try:
+        described: list[str] = []
+        for data in section.GetSectionData():
+            rules = [f"{type(r).__name__}(type {getattr(r, 'Type', '?')})" for r in data.GetRules()]
+            described.append(f"[{', '.join(rules)}]")
+        return "; ".join(described) or "(no section data)"
+    except Exception as ex:  # noqa: BLE001 - a trace must never fail
+        return f"<{type(ex).__name__}: {ex}>"
+
+
+def _trace_curve_origin(context: NxSessionContext, curve: Any, sketch_of_curve: dict[str, NXOpen.Sketch]) -> str:
+    """TRACE (temporary): one curve and what owns it: a sketch (by its geometry list), or the feature NX names."""
+    parts = [f"  {type(curve).__name__} tag {curve.Tag} '{getattr(curve, 'JournalIdentifier', '?')}'"]
+    sketch = sketch_of_curve.get(str(curve.Tag))
+    parts.append(f"sketch {sketch.Name or sketch.JournalIdentifier if sketch is not None else None}")
+    try:
+        feature = context.work_part.Features.GetAssociatedFeature(curve)
+        parts.append(f"feature {None if feature is None else feature.JournalIdentifier}")
+    except Exception as ex:  # noqa: BLE001 - a trace must never fail
+        parts.append(f"feature <{type(ex).__name__}: {ex}>")
+    return " ".join(parts)
 
 
 def _trace_stored(feature: NXOpen.Features.CustomFeature) -> str:
