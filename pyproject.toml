@@ -3,7 +3,7 @@ name = "banxopen-bead"
 description = "BANxOpen Bead: the Bead tool. Its dialog builds and edits BA Bead custom features to a bead SPEC."
 dynamic = ["version"]
 requires-python = "==3.12.*"          # must match the NX embedded Python (3.12)
-dependencies = ["banxopen-foundation>=1.1.0", "banxopen-sheetmetal>=2.0.0,<3"]   # Materials comes with SheetMetal
+dependencies = ["banxopen-foundation>=1.1,<2", "banxopen-sheetmetal>=2.0,<3"]   # Materials comes with SheetMetal
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-cov", "ruff", "pyright", "import-linter", "pre-commit"]
