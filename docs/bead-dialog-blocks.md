@@ -45,13 +45,20 @@ This follows Siemens' installed samples, CompositeCurve (Python) and PatternCurv
   pre-filled from its stamp. SPEC, side, curves and preview can all change. **Exactly one chain:** more blocks Apply.
   Apply writes the flip and the SPEC formulas, and the Section only if the block holds a new one (after Clear Selection
   or a deleted line).
+- **The requirement:** one per SPEC, naming every bead built to it (SheetMetal). A second bead of that SPEC edits the
+  same requirement and check in place (Foundation 1.1.0); it is never deleted and created again.
 - **What the custom feature holds:** `section`, the Section the curve block filled, in a tag attribute with
   MandatoryInput; its height, radius and die radius as expressions whose formulas name the SPEC's shared
   `Bead_<SPEC>_*` expressions; and `flipped`. Its SPEC is the user-attribute stamp (`BEAD_*`, below), on the custom
   feature. (A development build stored the curves in a tag array instead; in Edit with Rollback they read back as
   nulls on NX 2606. Its beads must be recreated.)
-- **Update:** PreUpdate creates the native bead once, on a Section of its own over the stored Section's curves;
-  InternalFeaturePreUpdate re-drives its side and curves; CreateFeatureGeometry reports its errors on the BA Bead node.
+- **The native bead's Section is a clone of the stored one** (`CloneSection`, `configure_new_bead`), the preview's a
+  clone of the curve block's: the clone keeps the block's selection rules. A sketch's rule (CurveFeature or
+  CurveFeatureChain) is how NX accepts a single line ("Section with a single line can only be supported if the line is
+  part of a sketch"); a Section rebuilt from the bare curves with a dumb rule loses it.
+- **Update:** PreUpdate creates the native bead once, on a clone of the stored Section; InternalFeaturePreUpdate
+  re-drives its side and gives its Section the stored Section's rules (`replace_section_rules`, old outputs mapped to
+  new as in Siemens' TelescopeMirror); CreateFeatureGeometry reports its errors on the BA Bead node.
   Right-click → Information shows the SPEC and values.
 
 The Sheet Metal Preferences used to be editable here (a tab with `enum_SmStd`, `enum_SmMaterial`, `toggle_MatShowAll`,

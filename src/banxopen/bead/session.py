@@ -24,7 +24,7 @@ import NXOpen
 import NXOpen.Features
 
 from banxopen.bead import uf
-from banxopen.bead.feature import create_block_section, destroy_section, trace_code_origin, trace_section_rules
+from banxopen.bead.feature import create_block_section, destroy_section
 from banxopen.bead.logic import BeadBody, BeadControls, BeadPart, BeadTarget, BeadToolLogic, BeadView, chain_error
 from banxopen.bead.preview import BeadPreview, BeadPreviewService
 from banxopen.bead.text import BeadText
@@ -65,11 +65,9 @@ from banxopen.sheetmetal.nx_beads import (
     SECTION,
     BeadAttributes,
     Traceback,
-    bead_curves,
     bead_section,
     feature_label,
     internal_bead,
-    is_bead_feature,  # TRACE (temporary)
     section_curves,
 )
 
@@ -132,7 +130,6 @@ class BeadTool:
         Cancel rolls back to. An undo mark or update of ours in between erased those marks in NX 2606, so Cancel
         could not restore the bead. The SPEC and the flip come from the bead."""
         self._edited = edited
-        _log.debug("TRACE dialog code: %s", trace_code_origin())  # TRACE (temporary)
         self._logic.editing = feature_label(edited) if edited is not None else None
         try:
             self._standards = tuple(self._services.spec_cache.list_standards())
@@ -141,18 +138,6 @@ class BeadTool:
                 raise
             _log.warning(self._text.standards_unlistable(str(ex)))
         self._read_part()
-        # TRACE (temporary) ↓ every BA Bead's stored Section and its curves, outside (create) and inside (edit) the
-        # rollback
-        for f in self._context.work_part.Features:
-            if is_bead_feature(f):
-                _log.debug(
-                    "TRACE open (%s): '%s' tag %s stores %s",
-                    "edit" if edited is not None else "create",
-                    feature_label(f),
-                    f.Tag,
-                    _trace_stored(f),
-                )
-        # TRACE (temporary) ↑
         if edited is None:
             self._sync_requirements()
         else:
@@ -191,28 +176,6 @@ class BeadTool:
         curves = section_curves(section)  # EvaluateAndAskOutputEntities, as the sample does before handing it over
         if not curves:
             _log.error("The Section of bead '%s' gives no curves.", feature_label(edited))
-        # TRACE (temporary) ↓ the stored Section in edit, its curves, and what NX records as the parents
-        _log.debug(
-            "TRACE edit: '%s' (tag %s, owning part %s; work part %s) stores Section %s (alive %s), %d curve(s)\n%s",
-            feature_label(edited),
-            edited.Tag,
-            edited.OwningPart.Tag,
-            self._context.work_part.Tag,
-            section.Tag,
-            self._context.is_alive(section.Tag),
-            len(curves),
-            "\n".join(_trace_describe_objects(self._context, curves)),
-        )
-        for owner in (edited, internal_bead(edited)):
-            if owner is None:
-                _log.debug("TRACE the edited bead has no internal native bead")
-                continue
-            try:
-                parents: object = [(type(p).__name__, p.JournalIdentifier, p.Tag) for p in owner.GetParents()]
-            except Exception as ex:  # noqa: BLE001 - a trace must never fail
-                parents = f"<{type(ex).__name__}: {ex}>"
-            _log.debug("TRACE parents of %s: %s", owner.JournalIdentifier, parents)
-        # TRACE (temporary) ↑
         return (section,)
 
     def empty_curve_sections(self) -> tuple[NXOpen.TaggedObject, ...]:
@@ -221,7 +184,6 @@ class BeadTool:
         it."""
         section = create_block_section(self._context.work_part)
         self._block_sections.append(section)
-        _log.debug("TRACE curve block given new empty Section %s", section.Tag)  # TRACE (temporary)
         return (section,)
 
     def selection_changed(
@@ -487,7 +449,7 @@ class BeadTool:
             _log.debug("Preview: not shown — %s", view.blocking or "choose a SPEC first")
             return
         for line in self._lines:
-            preview = self._previewer.open_preview(line.item.curves, spec, controls.flipped, line.item.section)
+            preview = self._previewer.open_preview(line.item.section, spec, controls.flipped)
             if preview.ok and preview.value is not None:
                 self._previews.append(preview.value)
             else:
@@ -564,17 +526,7 @@ class BeadCustomFeatureService:
             _log.error("The BA Bead's data could not be created: %s", nx_error_detail(ex))
             _log.debug("TRACE create failed at:", exc_info=ex)  # TRACE (temporary): the exact NX call
             return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, nx_error_detail(ex))
-        # TRACE (temporary) ↓ what is written, and what reads back straight after the commit
-        _log.debug(
-            "TRACE create: writing Section %s with curves %s",
-            item.section.Tag,
-            [(type(c).__name__, c.Tag) for c in item.curves],
-        )
-        committed = commit_custom_feature(part, None, data)
-        if committed.value is not None:
-            _log.debug("TRACE create: read back after commit %s", _trace_stored(committed.value))
-        return self._checked(committed)
-        # TRACE (temporary) ↑
+        return self._checked(commit_custom_feature(part, None, data))
 
     def edit(
         self,
@@ -593,13 +545,6 @@ class BeadCustomFeatureService:
             stored = bead_section(custom_feature)
             if stored is None or stored.Tag != item.section.Tag:
                 values[SECTION] = item.section
-            _log.debug(  # TRACE (temporary)
-                "TRACE edit Apply: stored Section %s, curve block Section %s, curves %s, writing %s",
-                None if stored is None else stored.Tag,
-                item.section.Tag,
-                [(type(c).__name__, c.Tag) for c in item.curves],
-                sorted(values),
-            )
             write_custom_attributes(custom_feature, BEAD_SCHEMA, values)
         except NXOpen.NXException as ex:
             _log.error(
@@ -607,10 +552,7 @@ class BeadCustomFeatureService:
             )
             _log.debug("TRACE edit failed at:", exc_info=ex)  # TRACE (temporary): the exact NX call
             return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, nx_error_detail(ex))
-        committed = commit_custom_feature(part, custom_feature)
-        if committed.value is not None:  # TRACE (temporary)
-            _log.debug("TRACE edit: read back after commit %s", _trace_stored(committed.value))
-        return self._checked(committed)
+        return self._checked(commit_custom_feature(part, custom_feature))
 
     def _formulas(self, spec: BeadSpecRow) -> dict[str, str]:
         """Before any builder opens: the dialog never edits expressions with a builder open."""
@@ -795,12 +737,6 @@ def expand_selection(
             if sketch_of_curve is None:
                 sketch_of_curve = _sketch_of_every_curve(context)
             items.append(SelectedItem(tuple(chain), _sketch_holding_all(chain, sketch_of_curve), obj))
-            _log.debug(  # TRACE (temporary)
-                "TRACE selection: Section %s rules %s; chain\n%s",
-                obj.Tag,
-                trace_section_rules(obj),
-                "\n".join(_trace_curve_origin(context, c, sketch_of_curve) for c in chain),
-            )
     return tuple(items)
 
 
@@ -843,57 +779,3 @@ def _sketch_holding_all(chain: Sequence[NXOpen.NXObject], owners: dict[str, NXOp
             return None
         sketch = owner
     return sketch
-
-
-# TRACE (temporary) ↓
-def _trace_describe_objects(context: NxSessionContext, objects: Sequence[Any]) -> list[str]:
-    """TRACE (temporary): what a stored tag array really holds. Every probe is guarded, so the trace cannot fail."""
-    lines: list[str] = []
-    for i, obj in enumerate(objects):
-        if obj is None:
-            lines.append(f"  [{i}] None")
-            continue
-        tag = obj.Tag
-        parts = [f"  [{i}] {type(obj).__module__}.{type(obj).__name__} tag={tag}"]
-        probes = (
-            ("is Curve", lambda o=obj: isinstance(o, NXOpen.Curve)),
-            ("is IBaseCurve", lambda o=obj: isinstance(o, NXOpen.IBaseCurve)),
-            ("alive", lambda t=tag: context.is_alive(t)),
-            ("deleted", lambda t=tag: uf.is_deleted(context.uf, t)),
-            ("journal", lambda o=obj: o.JournalIdentifier),
-            ("owning part", lambda o=obj: o.OwningPart.Tag),
-            ("re-resolved", lambda t=tag: type(NXOpen.TaggedObjectManager.GetTaggedObject(t)).__name__),
-        )
-        for label, probe in probes:
-            try:
-                parts.append(f"{label}={probe()}")
-            except Exception as ex:  # noqa: BLE001 - a trace must never fail
-                parts.append(f"{label}=<{type(ex).__name__}: {ex}>")
-        lines.append(" ".join(parts))
-    return lines
-
-
-def _trace_curve_origin(context: NxSessionContext, curve: Any, sketch_of_curve: dict[str, NXOpen.Sketch]) -> str:
-    """TRACE (temporary): one curve and what owns it: a sketch (by its geometry list), or the feature NX names."""
-    parts = [f"  {type(curve).__name__} tag {curve.Tag} '{getattr(curve, 'JournalIdentifier', '?')}'"]
-    sketch = sketch_of_curve.get(str(curve.Tag))
-    parts.append(f"sketch {sketch.Name or sketch.JournalIdentifier if sketch is not None else None}")
-    try:
-        feature = context.work_part.Features.GetAssociatedFeature(curve)
-        parts.append(f"feature {None if feature is None else feature.JournalIdentifier}")
-    except Exception as ex:  # noqa: BLE001 - a trace must never fail
-        parts.append(f"feature <{type(ex).__name__}: {ex}>")
-    return " ".join(parts)
-
-
-def _trace_stored(feature: NXOpen.Features.CustomFeature) -> str:
-    """TRACE (temporary): a BA Bead's stored Section and its curves, guarded."""
-    try:
-        section = bead_section(feature)
-        curves = [(type(c).__name__, c.Tag) for c in bead_curves(feature)]
-        return f"Section {None if section is None else section.Tag}, curves {curves}"
-    except Exception as ex:  # noqa: BLE001 - a trace must never fail
-        return f"<{type(ex).__name__}: {ex}>"
-
-
-# TRACE (temporary) ↑

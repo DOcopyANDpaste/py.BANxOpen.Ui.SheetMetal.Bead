@@ -90,6 +90,12 @@ Message box titles and the unexpected-error text are `NxDialogText` (BANxOpen.Fo
 11. Draw a sketch on the fly in the curve block, then cancel it. The dialog keeps working, and the SPEC tree is not
     empty.
 12. Close the dialog with a preview showing. The preview goes. After closing, the syslog has no errors.
+13. Pick a single line from a sketch (an existing one, then one drawn on the fly). The preview shows, and Apply makes
+    the bead.
+14. On a new part, apply two beads of the same SPEC, one after the other. Both apply; one `BA_REQ_BEAD_<SPEC>_PAIR`
+    requirement names both, and its check passes. Delete one bead and reopen the dialog: the requirement names the
+    other. Delete the last: the requirement goes.
+15. On a metric part, the SPEC rows are listed and a bead applies with its inch depth.
 
 ## Development
 
