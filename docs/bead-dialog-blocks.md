@@ -101,9 +101,9 @@ preference row. Two ways it can refuse, reported separately because the fix diff
 A refusal **blocks Apply**. The way out is to edit those beads (Edit with Rollback) to a SPEC the sheet allows, or to
 change the preferences in NX. A bead whose SPEC is not known restricts nothing and is reported in the view's `warnings` instead.
 
-## Requirements written on Apply
+## Requirements
 
-Apply leaves a **requirement per bead SPEC** in the part: native NX Requirements that NX checks on every change. This
+The tool keeps a **requirement per bead SPEC** in the part: native NX Requirements that NX checks on every change. This
 means a user who changes the Sheet Metal Preferences in NX's own dialog is still warned to re-check the beads. The
 convention is in BANxOpen.Foundation's requirement store (`create_requirement_store`).
 
@@ -120,14 +120,19 @@ Each check highlights the SPEC's beads.
 fails the check, even one the SPEC family covers. The fix is to edit a bead on that SPEC (Edit with Rollback) and Apply:
 the shared expressions, and so every bead on the SPEC, and the requirement all move to the current sheet's row.
 
-**Refresh rules** (`SheetMetalRequirementService.refresh_beads`, called inside Apply's undo mark):
+**When they are written:** never inside the dialog, since a requirement write clears NX's undo list, the dialog's
+marks included (README, "Requirements"). When the dialog has closed, the SPECs applied are rewritten
+(`refresh_beads`); an edit closed with nothing applied only syncs. Before a create-mode dialog opens, `sync_beads`
+catches up with beads undone or deleted since.
+
+**Refresh rules** (`SheetMetalRequirementService.refresh_beads`):
 
 - The SPEC just applied takes the applied row.
 - Every other SPEC keeps what its requirement already recorded.
 - A SPEC with no requirement yet (beads built before this existed) is baselined at the current sheet, with a note.
 - A SPEC with no beads left loses its requirement.
 
-**If writing fails,** Apply rolls back the beads as well, so beads are never left without their requirement.
+**If writing fails,** the beads stay and an error says so; the next launch writes the requirements.
 
 **In the dialog:** the view's `warnings` lists SPECs whose built thickness or grades the current sheet no longer meets. This is
 what NX's own checks are flagging.
@@ -260,8 +265,7 @@ blocks themselves, in `BeadDialogView.connect`.
   the feature (`read_bead_geometry`). Confirm on a live part that a bead created by this tool reads back
   within `geometryMatchTolerance` of its SPEC, and that a hand-built bead with the same values is
   recognised as that SPEC.
-- Confirm that one Ctrl+Z after Apply takes back every bead it built or updated, **and the requirement changes**, and
-  leaves the material and the Sheet Metal Preferences as they were.
+- Confirm that the material and the Sheet Metal Preferences are as they were after Apply.
 - **Requirements (spikes):**
   - `Requirement.NewCheck(name, formula)` with `formula = "BA_SM_Grade"`: confirm a String set-of-values check evaluates
     the expression's value.

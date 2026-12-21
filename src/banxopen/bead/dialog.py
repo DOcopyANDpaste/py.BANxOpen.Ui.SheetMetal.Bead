@@ -39,6 +39,8 @@ class BeadDialog(BLOCKUI_BEAD):
         edited: NXOpen.Features.CustomFeature | None = None,
     ) -> None:
         self._tool = BeadTool.create(services)
+        if edited is None:
+            self._tool.sync_requirements()  # before the dialog exists: a requirement write clears NX's undo list
         self._messenger = messenger
         self._text = text or UiText.DEFAULT
         self._edited = edited
@@ -83,11 +85,13 @@ class BeadDialog(BLOCKUI_BEAD):
         return result
 
     def Dispose(self) -> None:  # noqa: N802  (Styler name)
-        """However the dialog closed: the tool takes any live preview down first."""
+        """However the dialog closed: the tool takes any live preview down first. Then, with the dialog gone, the
+        requirements are written (README: "Requirements")."""
         try:
             self._tool.close()
         finally:
             super().Dispose()
+        self._messenger.show_result(self._tool.write_requirements())
 
     @property
     def _p(self) -> BeadPresenter:

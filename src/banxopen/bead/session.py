@@ -92,7 +92,8 @@ class BlockContents:
 class BeadTool:
     """One dialog session. Gestures, in the order a dialog calls them: `open` (initialize), `selection_changed`
     (dialog shown, and every curve block update), `controls_changed` (bead SPEC radio, SPEC tree, direction, preview),
-    `delete_lines`, `apply`, `close` (however the dialog closed)."""
+    `delete_lines`, `apply`, `close` (however the dialog closed). Requirements are written only outside the dialog:
+    `sync_requirements` before it opens, `write_requirements` after it closed (README: "Requirements")."""
 
     def __init__(self, services: SheetMetalServices) -> None:
         """Use `create`."""
@@ -115,6 +116,7 @@ class BeadTool:
         self._previews: list[BeadPreview] = []
         self._block_sections: list[NXOpen.Section] = []
         self._last_status: str | None = None
+        self._applied: dict[tuple[str, str], BeadSpecRow] = {}
 
     @staticmethod
     def create(services: SheetMetalServices) -> BeadTool:
@@ -126,10 +128,8 @@ class BeadTool:
         """Reads the Standards and the part. `edited` is the BA Bead Edit with Rollback opened the dialog on
         (`edited_bead()`), None to create beads.
 
-        Creating, it also brings the part's bead requirements up to date with its beads. Editing, it writes nothing
-        before Apply: NX has rolled the model back to before the bead and holds the dialog's own undo marks, which
-        Cancel rolls back to. An undo mark or update of ours in between erased those marks in NX 2606, so Cancel
-        could not restore the bead. The SPEC and the flip come from the bead."""
+        Writes nothing: the dialog framework holds undo marks that a write would erase. Editing, NX has also rolled
+        the model back to before the bead. The SPEC and the flip come from the bead."""
         self._edited = edited
         self._logic.editing = feature_label(edited) if edited is not None else None
         try:
@@ -139,9 +139,7 @@ class BeadTool:
                 raise
             _log.warning(self._text.standards_unlistable(str(ex)))
         self._read_part()
-        if edited is None:
-            self._sync_requirements()
-        else:
+        if edited is not None:
             controls = self._as_edited(edited, controls)
         self._audit("on open")
         return self._view(controls, selection_changed=edited is not None, notify=True)
@@ -211,9 +209,9 @@ class BeadTool:
 
     def apply(self, controls: BeadControls) -> OperationResult[str]:
         """Creates one BA Bead on the curve block's Section (one chain), or edits the one being edited, to the picked
-        SPEC; names and stamps it; and moves the SPEC's requirement to the row just applied, in one undo mark: a failure
-        anywhere takes everything back. The material and the preferences are never touched. On success the value is the
-        message to show.
+        SPEC, and names and stamps it, in one undo mark: a failure takes it back. Its requirement is written when the
+        dialog has closed (`write_requirements`). The material and the preferences are never touched. On success the
+        value is the message to show.
 
         Afterwards: in create mode, give the curve block `empty_curve_sections` (its Section is the bead's now) and call
         `selection_changed`; in edit mode, re-render with `selection_changed`."""
@@ -223,24 +221,13 @@ class BeadTool:
             return OperationResult.fail(SheetMetalCodes.BEAD_APPLY_BLOCKED, blocker or self._text.choose_spec_first)
 
         self._close_previews()  # their builders are open on the same curves
-        notes: tuple[str, ...] = ()
         with UndoScope(self._context.session, "Create/Update Bead") as undo:
             trace_undo_marks(self._context.session, "apply: our mark set")  # TRACE (temporary)
             if not self._build_beads(spec, controls):
                 return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, self._text.build_failed)
             trace_undo_marks(self._context.session, "apply: custom feature committed")  # TRACE (temporary)
-            self._audit("before requirement refresh")  # TRACE (temporary)
-            # Beads without their requirement would be invisible to NX's own check: a failure takes them back too.
-            refreshed = self._services.requirements.refresh_beads(
-                self._part.body.body_id, {(spec.standard_id, spec.spec_id): spec}
-            )
-            if not refreshed.ok:
-                return OperationResult.fail(
-                    refreshed.error_code or "", self._text.requirement_write_failed(refreshed.message)
-                )
-            trace_undo_marks(self._context.session, "apply: requirements refreshed")  # TRACE (temporary)
             undo.commit()
-            notes = refreshed.value or ()
+        self._applied[(spec.standard_id, spec.spec_id)] = spec
 
         # The beads own their Sections now: `close` must not destroy them.
         taken = {line.item.section.Tag for line in self._lines}
@@ -251,7 +238,7 @@ class BeadTool:
         self._logic.reload_specs()
         self._audit("after Apply")
         trace_undo_marks(self._context.session, "apply: end of the session's apply")  # TRACE (temporary)
-        return OperationResult.success(self._text.applied_with_notes(notes) if notes else self._text.applied)
+        return OperationResult.success(self._text.applied)
 
     def discard_previews(self) -> None:
         """Takes every preview down. For a dialog that failed half-way through a gesture and redraws an earlier state:
@@ -316,23 +303,55 @@ class BeadTool:
             self._standards,
         )
 
-    def _sync_requirements(self) -> None:
-        """Its own undo step, left in the list only when something was written; a failed write is taken back."""
+    def sync_requirements(self) -> None:
+        """Before a create-mode dialog opens: brings the bead requirements up to date with the part's beads (beads
+        undone or deleted since). Writes only on a difference. No undo mark: NX clears the undo list on any requirement
+        write anyway."""
+        self._read_part()
         body = self._part.body
         if body is None:
             return
+        trace_undo_marks(self._context.session, "before the launch sync")  # TRACE (temporary)
         try:
-            with UndoScope(self._context.session, "Sync Bead Requirements") as undo:
-                sync = self._services.requirements.sync_beads(body.body_id)
-                if not sync.ok:
-                    _log.warning("The bead requirements could not be brought up to date: %s", sync.message)
-                    return
-                if sync.value is not None and sync.value.changed:
-                    undo.commit()
-                    _log.info("The bead requirements were brought up to date with the beads in this part.")
-                    self._read_part()
+            sync = self._services.requirements.sync_beads(body.body_id)
         except NXOpen.NXException as ex:
             _log.error("Bringing the bead requirements up to date failed: %s", nx_error_detail(ex))
+            return
+        if not sync.ok:
+            _log.warning("The bead requirements could not be brought up to date: %s", sync.message)
+        elif sync.value is not None and sync.value.changed:
+            _log.info("The bead requirements were brought up to date with the beads in this part.")
+        trace_undo_marks(self._context.session, "after the launch sync")  # TRACE (temporary)
+
+    def write_requirements(self) -> OperationResult[None]:
+        """After the dialog closed (README: "Requirements"): rewrites the requirements of the SPECs applied, which take
+        the applied rows. Editing with nothing applied (Cancel), syncs them, which writes only on a difference. The
+        message, if any, is for the user: a failure, or notes."""
+        body = self._part.body
+        if body is None or (self._edited is None and not self._applied):
+            return OperationResult.success()
+        session = self._context.session
+        trace_undo_marks(session, "before the close write")  # TRACE (temporary)
+        try:
+            if self._applied:
+                refreshed = self._services.requirements.refresh_beads(body.body_id, dict(self._applied))
+                failure = None if refreshed.ok else refreshed.message or ""
+                notes = refreshed.value or ()
+            else:
+                synced = self._services.requirements.sync_beads(body.body_id)
+                failure = None if synced.ok else synced.message or ""
+                notes = synced.value.notes if synced.value is not None else ()
+        except NXOpen.NXException as ex:
+            failure, notes = nx_error_detail(ex), ()
+        trace_undo_marks(session, "after the close write")  # TRACE (temporary)
+        self._audit("after the close write")  # TRACE (temporary)
+        self._applied.clear()
+        if failure is not None:
+            _log.error("The bead requirements could not be brought up to date: %s", failure)
+            return OperationResult.fail(
+                SheetMetalCodes.REQUIREMENT_REFRESH_FAILED, self._text.requirement_write_failed(failure)
+            )
+        return OperationResult.success(message=self._text.requirements_written_with_notes(notes) if notes else None)
 
     def _audit(self, when: str) -> None:
         try:
