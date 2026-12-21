@@ -39,6 +39,7 @@ from banxopen.foundation.nx import (
     lock_expression,
     nx_error_detail,
     read_custom_attributes,
+    trace_undo_marks,  # TRACE (temporary)
     write_custom_attributes,
 )
 from banxopen.sheetmetal import (
@@ -224,8 +225,10 @@ class BeadTool:
         self._close_previews()  # their builders are open on the same curves
         notes: tuple[str, ...] = ()
         with UndoScope(self._context.session, "Create/Update Bead") as undo:
+            trace_undo_marks(self._context.session, "apply: our mark set")  # TRACE (temporary)
             if not self._build_beads(spec, controls):
                 return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, self._text.build_failed)
+            trace_undo_marks(self._context.session, "apply: custom feature committed")  # TRACE (temporary)
             self._audit("before requirement refresh")  # TRACE (temporary)
             # Beads without their requirement would be invisible to NX's own check: a failure takes them back too.
             refreshed = self._services.requirements.refresh_beads(
@@ -235,6 +238,7 @@ class BeadTool:
                 return OperationResult.fail(
                     refreshed.error_code or "", self._text.requirement_write_failed(refreshed.message)
                 )
+            trace_undo_marks(self._context.session, "apply: requirements refreshed")  # TRACE (temporary)
             undo.commit()
             notes = refreshed.value or ()
 
@@ -246,6 +250,7 @@ class BeadTool:
         self._read_part()
         self._logic.reload_specs()
         self._audit("after Apply")
+        trace_undo_marks(self._context.session, "apply: end of the session's apply")  # TRACE (temporary)
         return OperationResult.success(self._text.applied_with_notes(notes) if notes else self._text.applied)
 
     def discard_previews(self) -> None:

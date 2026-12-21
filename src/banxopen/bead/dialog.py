@@ -10,12 +10,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import NXOpen
+
 from banxopen.bead import view as blocks
 from banxopen.bead.bead_generated import BLOCKUI_BEAD
 from banxopen.bead.presenter import BeadPresenter
 from banxopen.bead.session import BeadTool
 from banxopen.bead.text import UiText
 from banxopen.bead.view import BeadDialogView
+from banxopen.foundation.nx import trace_undo_marks  # TRACE (temporary)
 from banxopen.foundation.ui import NxMessenger, ui_callback
 from banxopen.sheetmetal.nx import SheetMetalServices
 
@@ -73,7 +76,11 @@ class BeadDialog(BLOCKUI_BEAD):
 
     @ui_callback(TITLE)
     def apply_cb(self) -> int:
-        return self._p.on_apply()
+        session = NXOpen.Session.GetSession()
+        trace_undo_marks(session, "apply_cb start: the dialog framework's marks")  # TRACE (temporary)
+        result = self._p.on_apply()
+        trace_undo_marks(session, f"apply_cb end, returning {result}")  # TRACE (temporary)
+        return result
 
     def Dispose(self) -> None:  # noqa: N802  (Styler name)
         """However the dialog closed: the tool takes any live preview down first."""
