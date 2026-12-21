@@ -115,3 +115,37 @@ def test_the_core_builds_from_the_stored_sections_curves_and_refuses_none(monkey
             feature._input_curves(SimpleNamespace(name="empty", Tag=2))
         with pytest.raises(error, match="Section is missing"):
             feature._input_curves(None)
+
+
+class _FakeSection(SimpleNamespace):
+    """Stands in for NXOpen.Section: a clone NX can give, or refuse with `refuse`."""
+
+    def CloneSection(self) -> Any:  # noqa: N802  (NX's name)
+        if self.refuse is not None:
+            raise self.refuse
+        return _FakeSection(Tag=self.Tag + 100, refuse=None)
+
+    def GetSectionData(self) -> list[Any]:  # noqa: N802  (NX's name)
+        return []
+
+
+def test_the_bead_takes_a_clone_of_the_block_section_and_a_built_one_only_without_it(monkeypatch: pytest.MonkeyPatch):
+    """A single sketch line is valid only through the block's own rules (a sketch's CurveFeatureChain): a dumb rule
+    over the bare line is rejected. The block's own Section is never handed over."""
+    with fake_nxopen():
+        feature = importlib.import_module("banxopen.bead.feature")
+
+        class _NxError(Exception):
+            pass
+
+        monkeypatch.setattr(feature.NXOpen, "NXException", _NxError)
+        built = SimpleNamespace(Tag=9)
+        monkeypatch.setattr(feature, "create_curve_section", lambda part, chain: built)
+        monkeypatch.setattr(feature, "nx_error_detail", str)
+        block = _FakeSection(Tag=1, refuse=None)
+
+        clone = feature.bead_section_for(SimpleNamespace(), ["curve"], block)
+        assert clone is not block and clone.Tag == 101
+        assert feature.bead_section_for(SimpleNamespace(), ["curve"]) is built
+        refusing = _FakeSection(Tag=2, refuse=_NxError("no clone"))
+        assert feature.bead_section_for(SimpleNamespace(), ["curve"], refusing) is built

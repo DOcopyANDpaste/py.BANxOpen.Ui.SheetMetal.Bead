@@ -24,7 +24,7 @@ import NXOpen
 import NXOpen.Features
 
 from banxopen.bead import uf
-from banxopen.bead.feature import create_block_section, destroy_section, trace_code_origin
+from banxopen.bead.feature import create_block_section, destroy_section, trace_code_origin, trace_section_rules
 from banxopen.bead.logic import BeadBody, BeadControls, BeadPart, BeadTarget, BeadToolLogic, BeadView, chain_error
 from banxopen.bead.preview import BeadPreview, BeadPreviewService
 from banxopen.bead.text import BeadText
@@ -486,7 +486,7 @@ class BeadTool:
             _log.debug("Preview: not shown — %s", view.blocking or "choose a SPEC first")
             return
         for line in self._lines:
-            preview = self._previewer.open_preview(line.item.curves, spec, controls.flipped)
+            preview = self._previewer.open_preview(line.item.curves, spec, controls.flipped, line.item.section)
             if preview.ok and preview.value is not None:
                 self._previews.append(preview.value)
             else:
@@ -797,7 +797,7 @@ def expand_selection(
             _log.debug(  # TRACE (temporary)
                 "TRACE selection: Section %s rules %s; chain\n%s",
                 obj.Tag,
-                _trace_section_rules(obj),
+                trace_section_rules(obj),
                 "\n".join(_trace_curve_origin(context, c, sketch_of_curve) for c in chain),
             )
     return tuple(items)
@@ -870,18 +870,6 @@ def _trace_describe_objects(context: NxSessionContext, objects: Sequence[Any]) -
                 parts.append(f"{label}=<{type(ex).__name__}: {ex}>")
         lines.append(" ".join(parts))
     return lines
-
-
-def _trace_section_rules(section: NXOpen.Section) -> str:
-    """TRACE (temporary): what the curve block put in the Section: each section data's rules and their types."""
-    try:
-        described: list[str] = []
-        for data in section.GetSectionData():
-            rules = [f"{type(r).__name__}(type {getattr(r, 'Type', '?')})" for r in data.GetRules()]
-            described.append(f"[{', '.join(rules)}]")
-        return "; ".join(described) or "(no section data)"
-    except Exception as ex:  # noqa: BLE001 - a trace must never fail
-        return f"<{type(ex).__name__}: {ex}>"
 
 
 def _trace_curve_origin(context: NxSessionContext, curve: Any, sketch_of_curve: dict[str, NXOpen.Sketch]) -> str:

@@ -14,7 +14,13 @@ from typing import Any
 import NXOpen
 
 from banxopen.bead import uf
-from banxopen.bead.feature import BeadFormulas, configure_new_bead, destroy_section, validation_problem
+from banxopen.bead.feature import (
+    BeadFormulas,
+    configure_new_bead,
+    destroy_section,
+    trace_section_rules,
+    validation_problem,
+)
 from banxopen.foundation import OperationResult
 from banxopen.foundation.nx import NxSessionContext, nx_error_detail
 from banxopen.sheetmetal import BeadFeatureParameter, BeadSettings, BeadSpecRow, SheetMetalCodes
@@ -81,8 +87,14 @@ class BeadPreviewService:
         self._settings = settings
 
     def open_preview(
-        self, chain: Sequence[NXOpen.NXObject], spec: BeadSpecRow, flipped: bool
+        self,
+        chain: Sequence[NXOpen.NXObject],
+        spec: BeadSpecRow,
+        flipped: bool,
+        block_section: NXOpen.Section | None = None,
     ) -> OperationResult[BeadPreview]:
+        """Over a clone of the curve block's `block_section` when given (its rules keep a single sketch line valid,
+        `feature.bead_section_for`); never the block's own Section, which stays the block's."""
         try:
             bead: Any = self._context.work_part.Features.SheetmetalManager.CreateBeadFeatureBuilder(None)
         except NXOpen.NXException as ex:
@@ -101,11 +113,13 @@ class BeadPreviewService:
                 literal(BeadFeatureParameter.RADIUS),
                 literal(BeadFeatureParameter.DIE_RADIUS),
             )
-            section = configure_new_bead(part, bead, chain, flipped, formulas)
+            section = configure_new_bead(part, bead, chain, flipped, formulas, block_section)
             invalid = validation_problem(self._context.uf, bead)
             _log.debug(  # TRACE (temporary)
-                "TRACE preview: code-built Section %s (dumb curve rule) over %s, formulas %s, validation %s",
+                "TRACE preview: bead Section %s (rules %s; block Section %s) over %s, formulas %s, validation %s",
                 section.Tag,
+                trace_section_rules(section),
+                None if block_section is None else block_section.Tag,
                 [(type(c).__name__, c.Tag, c.JournalIdentifier) for c in chain],
                 formulas,
                 invalid or "ok",
