@@ -264,6 +264,7 @@ class BeadTool:
         with UndoScope(self._context.session, "Create/Update Bead") as undo:
             if not self._build_beads(spec, controls):
                 return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, self._text.build_failed)
+            self._audit("before requirement refresh")  # TRACE (temporary)
             # Beads without their requirement would be invisible to NX's own check: a failure takes them back too.
             refreshed = self._services.requirements.refresh_beads(
                 self._part.body.body_id, {(spec.standard_id, spec.spec_id): spec}
