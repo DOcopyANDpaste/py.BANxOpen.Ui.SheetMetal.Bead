@@ -4,11 +4,11 @@ owns. Shared by the core library (`application/BeadCore.py`) and the dialog (`se
 The custom feature owns one native sheet metal Bead as a construction feature, as the spike proved on NX 2606:
 - The custom feature's input is the Section the dialog's curve block filled (`SECTION`), as in Siemens' CompositeCurve
   sample; the update code takes its curves from that Section's output entities.
-- **PreUpdate** creates the bead once, on a Section of its own over those curves, with Height, Radius and DieRadius
-  bound by formula to the custom feature's expressions (whose own formulas name the SPEC's shared `Bead_<SPEC>_*`
-  expressions).
-- **InternalFeaturePreUpdate** re-drives the side and the curves. As in the TelescopeMirror sample, the builder is
-  destroyed, not committed: NX updates the bead right after.
+- **PreUpdate** creates the bead once, on a clone of that Section (its rules, a sketch's included: NX accepts a single
+  line only through them), with Height, Radius and DieRadius bound by formula to the custom feature's expressions
+  (whose own formulas name the SPEC's shared `Bead_<SPEC>_*` expressions).
+- **InternalFeaturePreUpdate** re-drives the side, and the bead's Section from the stored Section's rules. As in the
+  TelescopeMirror sample, the builder is destroyed, not committed: NX updates the bead right after.
 - **CreateFeatureGeometry** reports the bead's own errors on the custom feature.
 The update callbacks follow NX's rules: no rename, user attribute, undo mark or UI. Naming and stamping happen in the
 dialog's Apply (`session`), inside its undo mark.
@@ -230,11 +230,14 @@ def _create_native_bead(custom_feature: NXOpen.Features.CustomFeature) -> NXOpen
     section: NXOpen.Section | None = None
     committed = False
     try:
-        section = configure_new_bead(part, builder, _input_curves(values[SECTION]), bool(values[FLIPPED]), formulas)
+        stored = values[SECTION]
+        section = configure_new_bead(part, builder, _input_curves(stored), bool(values[FLIPPED]), formulas, stored)
         problem = validation_problem(_session_context().uf, builder)
         _log.debug(  # TRACE (temporary)
-            "TRACE core native bead: code-built Section %s (dumb curve rule), validation %s",
+            "TRACE core native bead: bead Section %s (rules %s) from stored Section %s, validation %s",
             section.Tag,
+            trace_section_rules(section),
+            stored.Tag,
             problem or "ok",
         )
         if problem is not None:
@@ -262,9 +265,50 @@ def _internal_pre_update(event: Any) -> None:
     builder: Any = part.Features.SheetmetalManager.CreateBeadFeatureBuilder(feature)
     try:
         builder.HeightSide = height_side(builder, bool(values[FLIPPED]))
-        replace_section_curves(part, builder.Section, _input_curves(values[SECTION]))
+        stored = values[SECTION]
+        chain = _input_curves(stored)
+        try:
+            replace_section_rules(builder.Section, stored, chain)
+        except NXOpen.NXException as ex:
+            _log.debug(  # TRACE (temporary)
+                "TRACE core update: copying the rules of stored Section %s failed (%s); re-adding its curves instead",
+                stored.Tag,
+                nx_error_detail(ex),
+            )
+            replace_section_curves(part, builder.Section, chain)
     finally:
         builder.Destroy()
+
+
+def replace_section_rules(section: NXOpen.Section, source: NXOpen.Section, chain: Sequence[NXOpen.NXObject]) -> None:
+    """The native bead's Section takes the stored Section's own rules (a sketch's rule included: a dumb rule over a
+    single bare line is rejected), with the old outputs mapped to the new so downstream references survive, as
+    Foundation's `replace_section_curves` does after Siemens' TelescopeMirror EditSection. `chain` (the stored
+    Section's curves) gives the seed."""
+    section.PrepareMappingData()
+    section.Clear()
+    for data in source.GetSectionData():
+        section.AddToSection(
+            list(data.GetRules()),
+            chain[0],
+            data.GetStartConnector(),
+            data.GetEndConnector(),
+            NXOpen.Point3d(0.0, 0.0, 0.0),
+            NXOpen.Section.Mode.Create,
+            False,
+        )
+    new, old = list(section.GetOutputCurves()), list(section.GetOldOutputCurves())
+    _log.debug(  # TRACE (temporary)
+        "TRACE core update: bead Section %s took rules %s from stored Section %s; outputs old %d -> new %d",
+        section.Tag,
+        trace_section_rules(section),
+        source.Tag,
+        len(old),
+        len(new),
+    )
+    for old_curve, new_curve in zip(old, new, strict=False):
+        section.MapSectionElements(old_curve, new_curve)
+    section.CleanMappingData()
 
 
 def _create_geometry(event: Any) -> None:

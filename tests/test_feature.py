@@ -149,3 +149,33 @@ def test_the_bead_takes_a_clone_of_the_block_section_and_a_built_one_only_withou
         assert feature.bead_section_for(SimpleNamespace(), ["curve"]) is built
         refusing = _FakeSection(Tag=2, refuse=_NxError("no clone"))
         assert feature.bead_section_for(SimpleNamespace(), ["curve"], refusing) is built
+
+
+class _RecordingSection(SimpleNamespace):
+    """Stands in for the native bead's NXOpen.Section under update: records the TelescopeMirror mapping steps."""
+
+    def __init__(self) -> None:
+        super().__init__(Tag=50, calls=[])
+
+    def __getattr__(self, name: str) -> Any:
+        if name in ("GetOutputCurves", "GetOldOutputCurves"):
+            return lambda: ["out"]
+        if name == "GetSectionData":
+            return lambda: []
+        return lambda *args: self.calls.append((name, args))
+
+
+def test_an_update_gives_the_bead_the_stored_sections_own_rules_with_outputs_mapped():
+    with fake_nxopen():
+        feature = importlib.import_module("banxopen.bead.feature")
+        rules = ["sketch rule"]
+        data = SimpleNamespace(GetRules=lambda: rules, GetStartConnector=lambda: None, GetEndConnector=lambda: None)
+        stored = SimpleNamespace(Tag=1, GetSectionData=lambda: [data])
+        section = _RecordingSection()
+
+        feature.replace_section_rules(section, stored, ["seed curve"])
+
+        names = [name for name, _ in section.calls]
+        assert names == ["PrepareMappingData", "Clear", "AddToSection", "MapSectionElements", "CleanMappingData"]
+        added = section.calls[2][1]
+        assert added[0] == rules and added[1] == "seed curve"
