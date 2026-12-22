@@ -69,6 +69,7 @@ from banxopen.sheetmetal.nx_beads import (
     bead_section,
     feature_label,
     internal_bead,
+    is_bead_feature,  # TRACE (temporary)
     section_curves,
 )
 
@@ -327,6 +328,8 @@ class BeadTool:
         """After the dialog closed (README: "Requirements"): rewrites the requirements of the SPECs applied, which take
         the applied rows. Editing with nothing applied (Cancel), syncs them, which writes only on a difference. The
         message, if any, is for the user: a failure, or notes."""
+        self._trace_bead_features("before the close write")  # TRACE (temporary)
+        self._audit("before the close write")  # TRACE (temporary)
         body = self._part.body
         if body is None or (self._edited is None and not self._applied):
             return OperationResult.success()
@@ -352,6 +355,35 @@ class BeadTool:
                 SheetMetalCodes.REQUIREMENT_REFRESH_FAILED, self._text.requirement_write_failed(failure)
             )
         return OperationResult.success(message=self._text.requirements_written_with_notes(notes) if notes else None)
+
+    def _trace_bead_features(self, when: str) -> None:
+        """TRACE (temporary): the BA Beads the part's feature list holds, rolled back or not, with their SPEC stamp
+        and native bead: the source a create and edit alike could plan the requirements from."""
+        try:
+            part = self._context.work_part
+            current = part.CurrentFeature
+            lines = [f"  current feature: {current.JournalIdentifier if current is not None else None}"]
+            for feature in part.Features:
+                if not is_bead_feature(feature):
+                    continue
+                try:
+                    native = internal_bead(feature)
+                    lines.append(
+                        f"  {feature.JournalIdentifier} ts {feature.Timestamp} suppressed {feature.Suppressed} "
+                        f"SPEC {BeadAttributes.read(feature, BeadAttributes.SPEC_ID)!r} "
+                        f"native {native.JournalIdentifier if native is not None else None}"
+                    )
+                except NXOpen.NXException as ex:
+                    lines.append(f"  {feature.JournalIdentifier}: unreadable: {nx_error_detail(ex)}")
+            _log.debug(
+                "TRACE BA Beads %s (edit mode %s): %d\n%s",
+                when,
+                self._edited is not None,
+                len(lines) - 1,
+                "\n".join(lines),
+            )
+        except Exception as ex:  # noqa: BLE001 - a trace must never fail
+            _log.debug("TRACE BA Beads %s: could not be listed: %s", when, ex)
 
     def _audit(self, when: str) -> None:
         try:
