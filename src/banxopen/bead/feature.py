@@ -157,25 +157,7 @@ def register_bead_core() -> None:
 
 def _pre_update(event: Any) -> None:
     custom_feature = event.GetCustomFeature()
-    _trace_feature_state(custom_feature)  # TRACE (temporary): sketch on the fly
     ensure_construction_feature(event, INTERNAL_BEAD_NAME, lambda: _create_native_bead(custom_feature))
-
-
-def _trace_feature_state(custom_feature: NXOpen.Features.CustomFeature) -> None:
-    """TRACE (temporary): where the custom feature sits in the timeline when NX runs its PreUpdate (sketch on the fly:
-    NX re-entered PreUpdate from the native bead's commit)."""
-    try:
-        current = custom_feature.OwningPart.CurrentFeature
-        _log.debug(
-            "TRACE pre-update of %s: tag %s, timestamp %s; current feature %s (timestamp %s)",
-            custom_feature.JournalIdentifier,
-            custom_feature.Tag,
-            custom_feature.Timestamp,
-            current.JournalIdentifier if current is not None else None,
-            current.Timestamp if current is not None else None,
-        )
-    except Exception as ex:  # noqa: BLE001 - a trace must never fail
-        _log.debug("TRACE pre-update state unreadable: %s", ex)
 
 
 def _create_native_bead(custom_feature: NXOpen.Features.CustomFeature) -> NXOpen.Features.Feature:

@@ -269,6 +269,12 @@ class BeadText:
 
     selection_not_among_body_beads = "it is not among the beads read from this part's body"
 
+    def selection_crosses_beads(self, beads: Iterable[str]) -> str:
+        return (
+            f"its curves cross or touch bead(s) {', '.join(beads)} — curves that cross must be in one BA Bead: add "
+            "them to that bead with Edit with Rollback"
+        )
+
     def selection_curves_in_beads(self, beads: Iterable[str]) -> str:
         return (
             f"its curves already carry bead(s) {', '.join(beads)} — to change a bead, right-click it in the Part "
@@ -315,6 +321,9 @@ class BeadText:
             "before the bead SPEC was recorded, and its SPEC id is no longer in exactly one workbook. Choose the bead "
             "SPEC yourself; Apply then records it."
         )
+
+    def warning_preview_failed(self, label: str, reason: str) -> str:
+        return f"NX cannot preview a bead on '{label}': {reason}"
 
     def warning_unknown_beads(self, beads: Iterable[str]) -> str:
         return (

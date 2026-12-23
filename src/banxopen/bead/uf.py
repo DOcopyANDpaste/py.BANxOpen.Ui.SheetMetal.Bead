@@ -32,6 +32,14 @@ def curve_point(uf: Any, curve_tag: Any, parameter: float) -> Point:
     return float(point[0]), float(point[1]), float(point[2])
 
 
+def curves_touch(uf: Any, curve_a: Any, curve_b: Any, tolerance: float) -> bool:
+    """Whether two curves meet anywhere (at their ends, in a T or crossing), within `tolerance`:
+    UF_MODL_ask_minimum_dist between the two, on UFSession.Modeling as in `nearest_face_normal`, with no guess points.
+    [verify] curve-to-curve: the same call shape as the face-to-point call proven in 2606."""
+    distance = uf.Modeling.AskMinimumDist(curve_a, curve_b, 0, [0.0, 0.0, 0.0], 0, [0.0, 0.0, 0.0])[0]
+    return float(distance) <= tolerance
+
+
 def nearest_face_normal(uf: Any, face_tags: Sequence[Any], point: Point) -> Point | None:
     """The normal of the face nearest `point`, at the nearest point on it, or None when there are no faces. All three
     are on UFSession.Modeling, not Modl (an AttributeError in 2606). The binding's docstrings: AskMinimumDist(object1,

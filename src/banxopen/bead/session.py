@@ -65,9 +65,11 @@ from banxopen.sheetmetal.nx_beads import (
     SECTION,
     BeadAttributes,
     Traceback,
+    bead_curves,
     bead_section,
     feature_label,
     internal_bead,
+    is_bead_feature,
     section_curves,
 )
 
@@ -220,7 +222,6 @@ class BeadTool:
 
         self._close_previews()  # their builders are open on the same curves
         with UndoScope(self._context.session, "Create/Update Bead") as undo:
-            self._trace_sketches()  # TRACE (temporary): sketch on the fly
             if not self._build_beads(spec, controls):
                 return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, self._text.build_failed)
             undo.commit()
@@ -333,28 +334,6 @@ class BeadTool:
             )
         return OperationResult.success(message=self._text.requirements_written_with_notes(notes) if notes else None)
 
-    def _trace_sketches(self) -> None:
-        """TRACE (temporary): before Apply builds, the current feature and the sketch feature each chain came from."""
-        try:
-            part = self._context.work_part
-            current = part.CurrentFeature
-            lines = [
-                f"  current feature: {current.JournalIdentifier if current is not None else None} "
-                f"(timestamp {current.Timestamp if current is not None else None})"
-            ]
-            for line in self._lines:
-                sketch = line.item.from_sketch
-                feature = sketch.Feature if sketch is not None else None
-                lines.append(
-                    f"  {line.target.label}: sketch {sketch.Name if sketch is not None else None}, feature "
-                    f"{feature.JournalIdentifier if feature is not None else None}, timestamp "
-                    f"{feature.Timestamp if feature is not None else None}, suppressed "
-                    f"{feature.Suppressed if feature is not None else None}, Section {line.item.section.Tag}"
-                )
-            _log.debug("TRACE before Apply builds:\n%s", "\n".join(lines))
-        except Exception as ex:  # noqa: BLE001 - a trace must never fail
-            _log.debug("TRACE before Apply builds: unreadable: %s", ex)
-
     def _load_specs(self, standard: StandardInfo, bead_spec: str) -> tuple[tuple[BeadSpecRow, ...], str | None]:
         text = self._text
         cache = self._services.spec_cache
@@ -373,18 +352,64 @@ class BeadTool:
     # ---- the selection ----
 
     def _trace(self, items: Sequence[SelectedItem]) -> None:
-        self._lines = [self._line_for(item) for item in items]
+        other_beads = self._other_ba_beads() if items else []
+        self._lines = [self._line_for(item, other_beads) for item in items]
 
-    def _line_for(self, item: SelectedItem) -> _Line:
+    def _other_ba_beads(self) -> list[tuple[NXOpen.Features.CustomFeature, list[NXOpen.NXObject]]]:
+        """Every BA Bead in the part but the edited one, with the curves it is built on. A bead whose curves cannot be
+        read is left out with a warning: it then cannot block a crossing, and NX's own update says what is wrong."""
+        edited = self._edited
+        beads: list[tuple[NXOpen.Features.CustomFeature, list[NXOpen.NXObject]]] = []
+        for feature in self._context.work_part.Features:
+            if not is_bead_feature(feature) or (edited is not None and feature.Tag == edited.Tag):
+                continue
+            try:
+                beads.append((feature, bead_curves(feature)))
+            except NXOpen.NXException as ex:
+                _log.warning(
+                    "Could not read the curves of BA Bead '%s', so a crossing with it is not checked: %s",
+                    feature_label(feature),
+                    nx_error_detail(ex),
+                )
+        return beads
+
+    def _crossed_beads(
+        self,
+        curves: Sequence[NXOpen.NXObject],
+        other_beads: Sequence[tuple[NXOpen.Features.CustomFeature, list[NXOpen.NXObject]]],
+        skip: set[str],
+    ) -> list[str]:
+        """The labels of the other BA Beads whose curves the chain crosses or touches. NX forms a junction only between
+        the curves of one bead."""
+        tolerance = self._context.work_part.Preferences.Modeling.DistanceToleranceData
+        crossed: list[str] = []
+        for feature, bead_curve_list in other_beads:
+            if str(feature.Tag) in skip:
+                continue
+            if any(
+                _curves_touch(self._context, picked, theirs, tolerance)
+                for picked in curves
+                for theirs in bead_curve_list
+            ):
+                crossed.append(feature_label(feature))
+        return crossed
+
+    def _line_for(
+        self,
+        item: SelectedItem,
+        other_beads: Sequence[tuple[NXOpen.Features.CustomFeature, list[NXOpen.NXObject]]] = (),
+    ) -> _Line:
         """A chain is a new bead, or in edit mode the edited bead's curves. Curves another bead is built on make the
-        line an error: that bead is changed with its own Edit with Rollback."""
+        line an error: that bead is changed with its own Edit with Rollback. So do curves that cross or touch another
+        BA Bead's: crossing curves belong in one BA Bead."""
         edited = self._edited
         others: dict[str, NXOpen.Features.Feature] = {}
         for curve in item.curves:
             bead = self._services.traceback.trace(curve).existing_feature
             if bead is not None and (edited is None or bead.Tag != edited.Tag):
                 others.setdefault(str(bead.Tag), bead)
-        error = chain_error([feature_label(b) for b in others.values()], self._text)
+        crossed = [] if others else self._crossed_beads(item.curves, other_beads, set(others))
+        error = chain_error([feature_label(b) for b in others.values()], self._text, crossed)
         trace = Traceback(edited, BeadAttributes.read_stamp(edited)) if edited is not None else Traceback(None, NO_BEAD)
 
         key = f"F:{edited.Tag}" if edited is not None else "C:" + ",".join(sorted(str(c.Tag) for c in item.curves))
@@ -445,7 +470,10 @@ class BeadTool:
         view = self._logic.view(
             self._part, self._targets(), controls, selection_changed=selection_changed, notify=notify
         )
-        self._refresh_preview(view)
+        failed = self._refresh_preview(view)
+        if failed:
+            warnings = " ".join(w for w in (view.warnings, *failed) if w)
+            view = dataclasses.replace(view, warnings=warnings)
         view = dataclasses.replace(view, direction=self._direction())
         self._log(view)
         return view
@@ -456,23 +484,27 @@ class BeadTool:
             return None
         return find_direction(self._context, first.item.curves, self._body)
 
-    def _refresh_preview(self, view: BeadView) -> None:
-        """With Show Preview on and nothing blocking, previews every bead Apply would build; one that cannot be
-        previewed is logged and skipped."""
+    def _refresh_preview(self, view: BeadView) -> list[str]:
+        """With Show Preview on and nothing blocking, previews every bead Apply would build. Returns a warning for each
+        bead that could not be previewed, with NX's reason (e.g. curves NX cannot bead, such as a sharp corner), which
+        the dialog shows: an absent preview alone would not say why."""
         self._close_previews()
         controls = view.controls
         spec = controls.picked_spec
         if not controls.preview_on or not self._lines:
-            return
+            return []
         if view.blocking is not None or spec is None or self._part.row is None:
             _log.debug("Preview: not shown — %s", view.blocking or "choose a SPEC first")
-            return
+            return []
+        failed: list[str] = []
         for line in self._lines:
             preview = self._previewer.open_preview(line.item.section, spec, controls.flipped)
             if preview.ok and preview.value is not None:
                 self._previews.append(preview.value)
             else:
                 _log.warning("Preview of '%s' not shown: %s", line.target.label, preview.message)
+                failed.append(self._text.warning_preview_failed(line.target.label, preview.message or ""))
+        return failed
 
     def _close_previews(self) -> None:
         for preview in self._previews:
@@ -758,8 +790,10 @@ def expand_selection(
 
 
 def _split_into_chains(context: NxSessionContext, curves: Sequence[NXOpen.NXObject]) -> list[list[NXOpen.NXObject]]:
-    """By connected ends at the part's distance tolerance. A curve whose ends cannot be read stays a chain of its own:
-    the user picked it, and the builder then says why it cannot be used."""
+    """By contact at the part's distance tolerance: curves meeting at their ends, in a T or crossing are one chain, as
+    NX's own bead takes them (whether NX can form that bead, e.g. at a sharp corner, its builder says). A curve whose
+    ends cannot be read stays a chain of its own: the user picked it, and the builder then says why it cannot be
+    used."""
     if len(curves) == 1:
         return [list(curves)]
     ends: list[CurveEnds] = []
@@ -773,8 +807,28 @@ def _split_into_chains(context: NxSessionContext, curves: Sequence[NXOpen.NXObje
             _log.warning("Could not read the end points of '%s': %s", curve.JournalIdentifier, ex)
             unreadable.append(curve)
     tolerance = context.work_part.Preferences.Modeling.DistanceToleranceData
-    chains = [[curves[i] for i in chain] for chain in group_curve_chains(ends, tolerance)]
+    readable = [curves[e.id] for e in ends]
+
+    def meet_partway(i: int, j: int) -> bool:
+        return _curves_touch(context, readable[i], readable[j], tolerance)
+
+    chains = [[curves[i] for i in chain] for chain in group_curve_chains(ends, tolerance, meet_partway)]
     return chains + [[c] for c in unreadable]
+
+
+def _curves_touch(context: NxSessionContext, a: NXOpen.NXObject, b: NXOpen.NXObject, tolerance: float) -> bool:
+    """Whether two curves meet anywhere: a T, a cross, or touching ends. When NX cannot say, they are taken as apart
+    and a warning names them: the dialog then lists them as separate chains, which blocks Apply visibly."""
+    try:
+        return uf.curves_touch(context.uf, a.Tag, b.Tag, tolerance)
+    except (NXOpen.NXException, TypeError, IndexError, ValueError) as ex:
+        _log.warning(
+            "Could not measure whether '%s' and '%s' meet; they are treated as separate chains: %s",
+            a.JournalIdentifier,
+            b.JournalIdentifier,
+            ex,
+        )
+        return False
 
 
 def _sketch_of_every_curve(context: NxSessionContext) -> dict[str, NXOpen.Sketch]:

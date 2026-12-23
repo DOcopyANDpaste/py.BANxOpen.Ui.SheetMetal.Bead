@@ -621,12 +621,17 @@ class BeadToolLogic:
         return f"{', '.join(sorted(grades))} at {at} in (from {len(beads)} bead(s): {specs})"
 
 
-def chain_error(bead_labels: Sequence[str], text: BeadText | None = None) -> str | None:
+def chain_error(
+    bead_labels: Sequence[str], text: BeadText | None = None, crossed_labels: Sequence[str] = ()
+) -> str | None:
     """A chain becomes one new bead, or the edited one's new curves. Curves another bead is already built on cannot:
     that bead is changed with its own Edit with Rollback. `bead_labels` are the distinct other beads the chain's
-    curves belong to."""
+    curves belong to. Nor can a chain that crosses or touches another BA Bead's curves (`crossed_labels`): NX forms a
+    junction only between the curves of one bead, so crossing curves go into that one bead."""
     text = text or BeadText.DEFAULT
-    return text.selection_curves_in_beads(bead_labels) if bead_labels else None
+    if bead_labels:
+        return text.selection_curves_in_beads(bead_labels)
+    return text.selection_crosses_beads(crossed_labels) if crossed_labels else None
 
 
 def _known_specs(targets: Sequence[BeadTarget]) -> list[tuple[str, str, str | None]]:

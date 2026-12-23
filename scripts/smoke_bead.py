@@ -84,6 +84,14 @@ def main() -> None:
             start, end = uf.curve_point(ctx.uf, curve.Tag, 0.0), uf.curve_point(ctx.uf, curve.Tag, 1.0)
             say(f"    start={start} end={end}")
             say(f"    is_deleted={uf.is_deleted(ctx.uf, curve.Tag)} (expect False)")
+            tolerance = ctx.work_part.Preferences.Modeling.DistanceToleranceData
+            raw = ctx.uf.Modeling.AskMinimumDist(curve.Tag, curve.Tag, 0, [0.0] * 3, 0, [0.0] * 3)
+            say(f"    curve-to-curve AskMinimumDist raw: {raw!r}")
+            say(f"    curves_touch(itself)={uf.curves_touch(ctx.uf, curve.Tag, curve.Tag, tolerance)} (expect True)")
+            other = next((c for c in ctx.work_part.Curves if c.Tag != curve.Tag), None)
+            if other is not None:
+                touch = uf.curves_touch(ctx.uf, curve.Tag, other.Tag, tolerance)
+                say(f"    curves_touch({other.JournalIdentifier})={touch}")
             bodies = services.preferences.sheet_metal_bodies()
             if bodies:
                 normal = uf.nearest_face_normal(ctx.uf, [f.Tag for f in bodies[0].GetFaces()], start)

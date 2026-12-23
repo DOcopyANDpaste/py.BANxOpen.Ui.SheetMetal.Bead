@@ -299,3 +299,16 @@ def test_the_workbook_is_loaded_once_per_standard_and_bead_spec():
     tool.view(part(), [], controls())
     tool.view(part(), [], controls(bead_spec="S5010"))
     assert LOADS == ["B1005010", "S5010"]
+
+
+def test_a_chain_crossing_another_ba_bead_cannot_be_one_bead():
+    error = chain_error([], crossed_labels=["BA Bead(3)"]) or ""
+    assert "cross or touch bead(s) BA Bead(3)" in error
+    broken = dataclasses.replace(new_chain(), chain_error=error)
+    view = logic().view(part(), [broken], controls(picked_spec=S1))
+    assert view.blocking == f"'Line 1' cannot be one bead: {error}."
+
+
+def test_curves_in_another_bead_are_reported_before_a_crossing():
+    error = chain_error(["BA Bead(1)"], crossed_labels=["BA Bead(1)"]) or ""
+    assert "already carry" in error

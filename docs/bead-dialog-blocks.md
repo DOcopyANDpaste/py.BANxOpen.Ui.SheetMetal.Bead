@@ -226,7 +226,13 @@ window in full (callback name + stack), then the view is redrawn from the presen
 Cancelling a sketch drawn on the fly in `super_section0` rolls its curves back. Two guards for that:
 `view.py.GetCurveBlockObjects` drops objects that are no longer alive (`UF_OBJ_ask_status`), and
 `TreeBinding.is_stale` detects a tree whose nodes went with the rollback, so it is rebuilt instead of
-written through. **Still to confirm from a live trace** which of the two was the original failure.
+written through.
+
+Applying on a sketch drawn on the fly made NX run the BA Bead's PreUpdate a second time, nested inside the first:
+committing the native bead runs an update, and with that sketch the update reached the BA Bead being created. The
+nested call built a second native bead on the same line, which made the first fail ("Unable to create body") and left
+bead geometry with no feature. Foundation's callback wrapper now refuses a callback NX re-enters for the same feature
+(Foundation 1.1.0, `register_custom_feature_class`); the call already running builds the one bead.
 
 ## Wiring the generated file (`bead_generated.py`)
 
