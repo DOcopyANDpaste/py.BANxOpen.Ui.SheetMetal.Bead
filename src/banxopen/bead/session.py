@@ -24,7 +24,7 @@ import NXOpen
 import NXOpen.Features
 
 from banxopen.bead import uf
-from banxopen.bead.feature import create_block_section, destroy_section, trace_code_origin
+from banxopen.bead.feature import create_block_section, destroy_section
 from banxopen.bead.logic import BeadBody, BeadControls, BeadPart, BeadTarget, BeadToolLogic, BeadView, chain_error
 from banxopen.bead.preview import BeadPreview, BeadPreviewService
 from banxopen.bead.text import BeadText
@@ -65,11 +65,9 @@ from banxopen.sheetmetal.nx_beads import (
     SECTION,
     BeadAttributes,
     Traceback,
-    bead_curves,
     bead_section,
     feature_label,
     internal_bead,
-    is_bead_feature,  # TRACE (temporary)
     section_curves,
 )
 
@@ -93,7 +91,8 @@ class BlockContents:
 class BeadTool:
     """One dialog session. Gestures, in the order a dialog calls them: `open` (initialize), `selection_changed`
     (dialog shown, and every curve block update), `controls_changed` (bead SPEC radio, SPEC tree, direction, preview),
-    `delete_lines`, `apply`, `close` (however the dialog closed)."""
+    `delete_lines`, `apply`, `close` (however the dialog closed). Requirements are written only outside the dialog:
+    `sync_requirements` before it opens, `write_requirements` after it closed (README: "Requirements")."""
 
     def __init__(self, services: SheetMetalServices) -> None:
         """Use `create`."""
@@ -116,6 +115,7 @@ class BeadTool:
         self._previews: list[BeadPreview] = []
         self._block_sections: list[NXOpen.Section] = []
         self._last_status: str | None = None
+        self._applied: dict[tuple[str, str], BeadSpecRow] = {}
 
     @staticmethod
     def create(services: SheetMetalServices) -> BeadTool:
@@ -127,12 +127,9 @@ class BeadTool:
         """Reads the Standards and the part. `edited` is the BA Bead Edit with Rollback opened the dialog on
         (`edited_bead()`), None to create beads.
 
-        Creating, it also brings the part's bead requirements up to date with its beads. Editing, it writes nothing
-        before Apply: NX has rolled the model back to before the bead and holds the dialog's own undo marks, which
-        Cancel rolls back to. An undo mark or update of ours in between erased those marks in NX 2606, so Cancel
-        could not restore the bead. The SPEC and the flip come from the bead."""
+        Writes nothing: the dialog framework holds undo marks that a write would erase. Editing, NX has also rolled
+        the model back to before the bead. The SPEC and the flip come from the bead."""
         self._edited = edited
-        _log.debug("TRACE dialog code: %s", trace_code_origin())  # TRACE (temporary)
         self._logic.editing = feature_label(edited) if edited is not None else None
         try:
             self._standards = tuple(self._services.spec_cache.list_standards())
@@ -141,23 +138,8 @@ class BeadTool:
                 raise
             _log.warning(self._text.standards_unlistable(str(ex)))
         self._read_part()
-        # TRACE (temporary) ↓ every BA Bead's stored Section and its curves, outside (create) and inside (edit) the
-        # rollback
-        for f in self._context.work_part.Features:
-            if is_bead_feature(f):
-                _log.debug(
-                    "TRACE open (%s): '%s' tag %s stores %s",
-                    "edit" if edited is not None else "create",
-                    feature_label(f),
-                    f.Tag,
-                    _trace_stored(f),
-                )
-        # TRACE (temporary) ↑
-        if edited is None:
-            self._sync_requirements()
-        else:
+        if edited is not None:
             controls = self._as_edited(edited, controls)
-        self._audit("on open")
         return self._view(controls, selection_changed=edited is not None, notify=True)
 
     def _as_edited(self, edited: NXOpen.Features.CustomFeature, controls: BeadControls) -> BeadControls:
@@ -191,28 +173,6 @@ class BeadTool:
         curves = section_curves(section)  # EvaluateAndAskOutputEntities, as the sample does before handing it over
         if not curves:
             _log.error("The Section of bead '%s' gives no curves.", feature_label(edited))
-        # TRACE (temporary) ↓ the stored Section in edit, its curves, and what NX records as the parents
-        _log.debug(
-            "TRACE edit: '%s' (tag %s, owning part %s; work part %s) stores Section %s (alive %s), %d curve(s)\n%s",
-            feature_label(edited),
-            edited.Tag,
-            edited.OwningPart.Tag,
-            self._context.work_part.Tag,
-            section.Tag,
-            self._context.is_alive(section.Tag),
-            len(curves),
-            "\n".join(_trace_describe_objects(self._context, curves)),
-        )
-        for owner in (edited, internal_bead(edited)):
-            if owner is None:
-                _log.debug("TRACE the edited bead has no internal native bead")
-                continue
-            try:
-                parents: object = [(type(p).__name__, p.JournalIdentifier, p.Tag) for p in owner.GetParents()]
-            except Exception as ex:  # noqa: BLE001 - a trace must never fail
-                parents = f"<{type(ex).__name__}: {ex}>"
-            _log.debug("TRACE parents of %s: %s", owner.JournalIdentifier, parents)
-        # TRACE (temporary) ↑
         return (section,)
 
     def empty_curve_sections(self) -> tuple[NXOpen.TaggedObject, ...]:
@@ -221,7 +181,6 @@ class BeadTool:
         it."""
         section = create_block_section(self._context.work_part)
         self._block_sections.append(section)
-        _log.debug("TRACE curve block given new empty Section %s", section.Tag)  # TRACE (temporary)
         return (section,)
 
     def selection_changed(
@@ -248,9 +207,9 @@ class BeadTool:
 
     def apply(self, controls: BeadControls) -> OperationResult[str]:
         """Creates one BA Bead on the curve block's Section (one chain), or edits the one being edited, to the picked
-        SPEC; names and stamps it; and moves the SPEC's requirement to the row just applied, in one undo mark: a failure
-        anywhere takes everything back. The material and the preferences are never touched. On success the value is the
-        message to show.
+        SPEC, and names and stamps it, in one undo mark: a failure takes it back. Its requirement is written when the
+        dialog has closed (`write_requirements`). The material and the preferences are never touched. On success the
+        value is the message to show.
 
         Afterwards: in create mode, give the curve block `empty_curve_sections` (its Section is the bead's now) and call
         `selection_changed`; in edit mode, re-render with `selection_changed`."""
@@ -260,20 +219,11 @@ class BeadTool:
             return OperationResult.fail(SheetMetalCodes.BEAD_APPLY_BLOCKED, blocker or self._text.choose_spec_first)
 
         self._close_previews()  # their builders are open on the same curves
-        notes: tuple[str, ...] = ()
         with UndoScope(self._context.session, "Create/Update Bead") as undo:
             if not self._build_beads(spec, controls):
                 return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, self._text.build_failed)
-            # Beads without their requirement would be invisible to NX's own check: a failure takes them back too.
-            refreshed = self._services.requirements.refresh_beads(
-                self._part.body.body_id, {(spec.standard_id, spec.spec_id): spec}
-            )
-            if not refreshed.ok:
-                return OperationResult.fail(
-                    refreshed.error_code or "", self._text.requirement_write_failed(refreshed.message)
-                )
             undo.commit()
-            notes = refreshed.value or ()
+        self._applied[(spec.standard_id, spec.spec_id)] = spec
 
         # The beads own their Sections now: `close` must not destroy them.
         taken = {line.item.section.Tag for line in self._lines}
@@ -282,8 +232,7 @@ class BeadTool:
             self._lines = []  # built: the dialog gives the block a new empty Section
         self._read_part()
         self._logic.reload_specs()
-        self._audit("after Apply")
-        return OperationResult.success(self._text.applied_with_notes(notes) if notes else self._text.applied)
+        return OperationResult.success(self._text.applied)
 
     def discard_previews(self) -> None:
         """Takes every preview down. For a dialog that failed half-way through a gesture and redraws an earlier state:
@@ -292,18 +241,9 @@ class BeadTool:
 
     def close(self) -> None:
         """Removes any live preview and the empty Sections handed to the curve block that no bead took."""
-        alive = self._context.is_alive
-        _log.debug(  # TRACE (temporary)
-            "TRACE close: %d preview(s) open; our curve block Sections %s",
-            len(self._previews),
-            [(s.Tag, alive(s.Tag)) for s in self._block_sections],
-        )
         self._close_previews()
         for section in self._block_sections:
             destroy_section(self._context, section)
-        _log.debug(  # TRACE (temporary)
-            "TRACE close done: Sections still alive %s", [s.Tag for s in self._block_sections if alive(s.Tag)]
-        )
         self._block_sections.clear()
 
     # ---- the part ----
@@ -348,30 +288,49 @@ class BeadTool:
             self._standards,
         )
 
-    def _sync_requirements(self) -> None:
-        """Its own undo step, left in the list only when something was written; a failed write is taken back."""
+    def sync_requirements(self) -> None:
+        """Before a create-mode dialog opens: brings the bead requirements up to date with the part's beads (beads
+        undone or deleted since). Writes only on a difference. No undo mark: NX clears the undo list on any requirement
+        write anyway."""
+        self._read_part()
         body = self._part.body
         if body is None:
             return
         try:
-            with UndoScope(self._context.session, "Sync Bead Requirements") as undo:
-                sync = self._services.requirements.sync_beads(body.body_id)
-                if not sync.ok:
-                    _log.warning("The bead requirements could not be brought up to date: %s", sync.message)
-                    return
-                if sync.value is not None and sync.value.changed:
-                    undo.commit()
-                    _log.info("The bead requirements were brought up to date with the beads in this part.")
-                    self._read_part()
+            sync = self._services.requirements.sync_beads(body.body_id)
         except NXOpen.NXException as ex:
             _log.error("Bringing the bead requirements up to date failed: %s", nx_error_detail(ex))
+            return
+        if not sync.ok:
+            _log.warning("The bead requirements could not be brought up to date: %s", sync.message)
+        elif sync.value is not None and sync.value.changed:
+            _log.info("The bead requirements were brought up to date with the beads in this part.")
 
-    def _audit(self, when: str) -> None:
+    def write_requirements(self) -> OperationResult[None]:
+        """After the dialog closed (README: "Requirements"): rewrites the requirements of the SPECs applied, which take
+        the applied rows. Editing with nothing applied (Cancel), syncs them, which writes only on a difference. The
+        message, if any, is for the user: a failure, or notes."""
+        body = self._part.body
+        if body is None or (self._edited is None and not self._applied):
+            return OperationResult.success()
         try:
-            lines = self._services.requirements.audit_beads()
-            _log.debug("Requirement audit %s: %d requirement(s)\n%s", when, len(lines), "\n".join(lines))
+            if self._applied:
+                refreshed = self._services.requirements.refresh_beads(body.body_id, dict(self._applied))
+                failure = None if refreshed.ok else refreshed.message or ""
+                notes = refreshed.value or ()
+            else:
+                synced = self._services.requirements.sync_beads(body.body_id)
+                failure = None if synced.ok else synced.message or ""
+                notes = synced.value.notes if synced.value is not None else ()
         except NXOpen.NXException as ex:
-            _log.debug("Requirement audit %s failed: %s", when, nx_error_detail(ex))
+            failure, notes = nx_error_detail(ex), ()
+        self._applied.clear()
+        if failure is not None:
+            _log.error("The bead requirements could not be brought up to date: %s", failure)
+            return OperationResult.fail(
+                SheetMetalCodes.REQUIREMENT_REFRESH_FAILED, self._text.requirement_write_failed(failure)
+            )
+        return OperationResult.success(message=self._text.requirements_written_with_notes(notes) if notes else None)
 
     def _load_specs(self, standard: StandardInfo, bead_spec: str) -> tuple[tuple[BeadSpecRow, ...], str | None]:
         text = self._text
@@ -486,7 +445,7 @@ class BeadTool:
             _log.debug("Preview: not shown — %s", view.blocking or "choose a SPEC first")
             return
         for line in self._lines:
-            preview = self._previewer.open_preview(line.item.curves, spec, controls.flipped)
+            preview = self._previewer.open_preview(line.item.section, spec, controls.flipped)
             if preview.ok and preview.value is not None:
                 self._previews.append(preview.value)
             else:
@@ -561,19 +520,8 @@ class BeadCustomFeatureService:
             )
         except NXOpen.NXException as ex:
             _log.error("The BA Bead's data could not be created: %s", nx_error_detail(ex))
-            _log.debug("TRACE create failed at:", exc_info=ex)  # TRACE (temporary): the exact NX call
             return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, nx_error_detail(ex))
-        # TRACE (temporary) ↓ what is written, and what reads back straight after the commit
-        _log.debug(
-            "TRACE create: writing Section %s with curves %s",
-            item.section.Tag,
-            [(type(c).__name__, c.Tag) for c in item.curves],
-        )
-        committed = commit_custom_feature(part, None, data)
-        if committed.value is not None:
-            _log.debug("TRACE create: read back after commit %s", _trace_stored(committed.value))
-        return self._checked(committed)
-        # TRACE (temporary) ↑
+        return self._checked(commit_custom_feature(part, None, data))
 
     def edit(
         self,
@@ -592,24 +540,13 @@ class BeadCustomFeatureService:
             stored = bead_section(custom_feature)
             if stored is None or stored.Tag != item.section.Tag:
                 values[SECTION] = item.section
-            _log.debug(  # TRACE (temporary)
-                "TRACE edit Apply: stored Section %s, curve block Section %s, curves %s, writing %s",
-                None if stored is None else stored.Tag,
-                item.section.Tag,
-                [(type(c).__name__, c.Tag) for c in item.curves],
-                sorted(values),
-            )
             write_custom_attributes(custom_feature, BEAD_SCHEMA, values)
         except NXOpen.NXException as ex:
             _log.error(
                 "The BA Bead '%s' could not be edited: %s", custom_feature.JournalIdentifier, nx_error_detail(ex)
             )
-            _log.debug("TRACE edit failed at:", exc_info=ex)  # TRACE (temporary): the exact NX call
             return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, nx_error_detail(ex))
-        committed = commit_custom_feature(part, custom_feature)
-        if committed.value is not None:  # TRACE (temporary)
-            _log.debug("TRACE edit: read back after commit %s", _trace_stored(committed.value))
-        return self._checked(committed)
+        return self._checked(commit_custom_feature(part, custom_feature))
 
     def _formulas(self, spec: BeadSpecRow) -> dict[str, str]:
         """Before any builder opens: the dialog never edits expressions with a builder open."""
@@ -794,12 +731,6 @@ def expand_selection(
             if sketch_of_curve is None:
                 sketch_of_curve = _sketch_of_every_curve(context)
             items.append(SelectedItem(tuple(chain), _sketch_holding_all(chain, sketch_of_curve), obj))
-            _log.debug(  # TRACE (temporary)
-                "TRACE selection: Section %s rules %s; chain\n%s",
-                obj.Tag,
-                _trace_section_rules(obj),
-                "\n".join(_trace_curve_origin(context, c, sketch_of_curve) for c in chain),
-            )
     return tuple(items)
 
 
@@ -842,69 +773,3 @@ def _sketch_holding_all(chain: Sequence[NXOpen.NXObject], owners: dict[str, NXOp
             return None
         sketch = owner
     return sketch
-
-
-# TRACE (temporary) ↓
-def _trace_describe_objects(context: NxSessionContext, objects: Sequence[Any]) -> list[str]:
-    """TRACE (temporary): what a stored tag array really holds. Every probe is guarded, so the trace cannot fail."""
-    lines: list[str] = []
-    for i, obj in enumerate(objects):
-        if obj is None:
-            lines.append(f"  [{i}] None")
-            continue
-        tag = obj.Tag
-        parts = [f"  [{i}] {type(obj).__module__}.{type(obj).__name__} tag={tag}"]
-        probes = (
-            ("is Curve", lambda o=obj: isinstance(o, NXOpen.Curve)),
-            ("is IBaseCurve", lambda o=obj: isinstance(o, NXOpen.IBaseCurve)),
-            ("alive", lambda t=tag: context.is_alive(t)),
-            ("deleted", lambda t=tag: uf.is_deleted(context.uf, t)),
-            ("journal", lambda o=obj: o.JournalIdentifier),
-            ("owning part", lambda o=obj: o.OwningPart.Tag),
-            ("re-resolved", lambda t=tag: type(NXOpen.TaggedObjectManager.GetTaggedObject(t)).__name__),
-        )
-        for label, probe in probes:
-            try:
-                parts.append(f"{label}={probe()}")
-            except Exception as ex:  # noqa: BLE001 - a trace must never fail
-                parts.append(f"{label}=<{type(ex).__name__}: {ex}>")
-        lines.append(" ".join(parts))
-    return lines
-
-
-def _trace_section_rules(section: NXOpen.Section) -> str:
-    """TRACE (temporary): what the curve block put in the Section: each section data's rules and their types."""
-    try:
-        described: list[str] = []
-        for data in section.GetSectionData():
-            rules = [f"{type(r).__name__}(type {getattr(r, 'Type', '?')})" for r in data.GetRules()]
-            described.append(f"[{', '.join(rules)}]")
-        return "; ".join(described) or "(no section data)"
-    except Exception as ex:  # noqa: BLE001 - a trace must never fail
-        return f"<{type(ex).__name__}: {ex}>"
-
-
-def _trace_curve_origin(context: NxSessionContext, curve: Any, sketch_of_curve: dict[str, NXOpen.Sketch]) -> str:
-    """TRACE (temporary): one curve and what owns it: a sketch (by its geometry list), or the feature NX names."""
-    parts = [f"  {type(curve).__name__} tag {curve.Tag} '{getattr(curve, 'JournalIdentifier', '?')}'"]
-    sketch = sketch_of_curve.get(str(curve.Tag))
-    parts.append(f"sketch {sketch.Name or sketch.JournalIdentifier if sketch is not None else None}")
-    try:
-        feature = context.work_part.Features.GetAssociatedFeature(curve)
-        parts.append(f"feature {None if feature is None else feature.JournalIdentifier}")
-    except Exception as ex:  # noqa: BLE001 - a trace must never fail
-        parts.append(f"feature <{type(ex).__name__}: {ex}>")
-    return " ".join(parts)
-
-
-def _trace_stored(feature: NXOpen.Features.CustomFeature) -> str:
-    """TRACE (temporary): a BA Bead's stored Section and its curves, guarded."""
-    try:
-        section = bead_section(feature)
-        curves = [(type(c).__name__, c.Tag) for c in bead_curves(feature)]
-        return f"Section {None if section is None else section.Tag}, curves {curves}"
-    except Exception as ex:  # noqa: BLE001 - a trace must never fail
-        return f"<{type(ex).__name__}: {ex}>"
-
-
-# TRACE (temporary) ↑

@@ -8,13 +8,17 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
 from typing import Any
 
 import NXOpen
 
 from banxopen.bead import uf
-from banxopen.bead.feature import BeadFormulas, configure_new_bead, destroy_section, validation_problem
+from banxopen.bead.feature import (
+    BeadFormulas,
+    configure_new_bead,
+    destroy_section,
+    validation_problem,
+)
 from banxopen.foundation import OperationResult
 from banxopen.foundation.nx import NxSessionContext, nx_error_detail
 from banxopen.sheetmetal import BeadFeatureParameter, BeadSettings, BeadSpecRow, SheetMetalCodes
@@ -40,12 +44,6 @@ class BeadPreview:
         if builder is None:
             return
         gone = _builder_gone(self._context, builder)
-        _log.debug(  # TRACE (temporary)
-            "TRACE preview close: builder already gone %s; its Section %s alive %s",
-            gone,
-            None if self._section is None else self._section.Tag,
-            self._section is not None and self._context.is_alive(self._section.Tag),
-        )
         if gone:
             _log.info("A bead preview was already removed by NX (the dialog's undo on Cancel deletes its builder).")
         else:
@@ -81,8 +79,10 @@ class BeadPreviewService:
         self._settings = settings
 
     def open_preview(
-        self, chain: Sequence[NXOpen.NXObject], spec: BeadSpecRow, flipped: bool
+        self, block_section: NXOpen.Section, spec: BeadSpecRow, flipped: bool
     ) -> OperationResult[BeadPreview]:
+        """Over a clone of the curve block's `block_section` (`configure_new_bead`); the block's own Section stays the
+        block's."""
         try:
             bead: Any = self._context.work_part.Features.SheetmetalManager.CreateBeadFeatureBuilder(None)
         except NXOpen.NXException as ex:
@@ -101,15 +101,8 @@ class BeadPreviewService:
                 literal(BeadFeatureParameter.RADIUS),
                 literal(BeadFeatureParameter.DIE_RADIUS),
             )
-            section = configure_new_bead(part, bead, chain, flipped, formulas)
+            section = configure_new_bead(part, bead, block_section, flipped, formulas)
             invalid = validation_problem(self._context.uf, bead)
-            _log.debug(  # TRACE (temporary)
-                "TRACE preview: code-built Section %s (dumb curve rule) over %s, formulas %s, validation %s",
-                section.Tag,
-                [(type(c).__name__, c.Tag, c.JournalIdentifier) for c in chain],
-                formulas,
-                invalid or "ok",
-            )
             if invalid is not None:
                 BeadPreview(self._context, bead, section).close()
                 return OperationResult.fail(SheetMetalCodes.BEAD_VALIDATION_FAILED, invalid)

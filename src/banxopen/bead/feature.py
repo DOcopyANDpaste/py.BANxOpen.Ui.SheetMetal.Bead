@@ -4,11 +4,11 @@ owns. Shared by the core library (`application/BeadCore.py`) and the dialog (`se
 The custom feature owns one native sheet metal Bead as a construction feature, as the spike proved on NX 2606:
 - The custom feature's input is the Section the dialog's curve block filled (`SECTION`), as in Siemens' CompositeCurve
   sample; the update code takes its curves from that Section's output entities.
-- **PreUpdate** creates the bead once, on a Section of its own over those curves, with Height, Radius and DieRadius
-  bound by formula to the custom feature's expressions (whose own formulas name the SPEC's shared `Bead_<SPEC>_*`
-  expressions).
-- **InternalFeaturePreUpdate** re-drives the side and the curves. As in the TelescopeMirror sample, the builder is
-  destroyed, not committed: NX updates the bead right after.
+- **PreUpdate** creates the bead once, on a clone of that Section (its rules, a sketch's included: NX accepts a single
+  line only through them), with Height, Radius and DieRadius bound by formula to the custom feature's expressions
+  (whose own formulas name the SPEC's shared `Bead_<SPEC>_*` expressions).
+- **InternalFeaturePreUpdate** re-drives the side, and the bead's Section from the stored Section's rules. As in the
+  TelescopeMirror sample, the builder is destroyed, not committed: NX updates the bead right after.
 - **CreateFeatureGeometry** reports the bead's own errors on the custom feature.
 The update callbacks follow NX's rules: no rename, user attribute, undo mark or UI. Naming and stamping happen in the
 dialog's Apply (`session`), inside its undo mark.
@@ -39,14 +39,12 @@ from banxopen.bead.text import BeadText
 from banxopen.foundation import CustomFeatureError
 from banxopen.foundation.nx import (
     NxSessionContext,
-    add_curves_to_section,
     edited_custom_feature,
     ensure_construction_feature,
     find_construction_feature,
     nx_error_detail,
     read_custom_attributes,
     register_custom_feature_class,
-    replace_section_curves,
 )
 from banxopen.sheetmetal import format_short
 from banxopen.sheetmetal.nx_beads import (
@@ -90,22 +88,6 @@ def create_block_section(work_part: NXOpen.Part) -> NXOpen.Section:
     return section
 
 
-def create_curve_section(work_part: NXOpen.Part, chain: Sequence[NXOpen.NXObject]) -> NXOpen.Section:
-    """A curves-only Section over one chain, built in code, with the part's modeling tolerances: a parameterless section
-    carries zero tolerances and fails the bead builder's validation. For the native bead and the preview builders only;
-    never a BA Bead's input (that is the curve block's own Section, `create_block_section`)."""
-    if not chain:
-        raise ValueError("A bead needs at least one curve.")
-    modeling = work_part.Preferences.Modeling
-    distance = modeling.DistanceToleranceData
-    section = work_part.Sections.CreateSection(distance * 0.95, distance, modeling.AngleToleranceData)
-    section.SetAllowedEntityTypes(NXOpen.Section.AllowTypes.OnlyCurves)
-    section.AllowSelfIntersection(True)
-    section.AllowDegenerateCurves(False)
-    add_curves_to_section(work_part, section, chain)
-    return section
-
-
 def destroy_section(context: NxSessionContext, section: NXOpen.Section | None) -> None:
     """Destroys a Section no feature took, unless NX already freed it."""
     if section is None or not context.is_alive(section.Tag):
@@ -126,10 +108,13 @@ class BeadFormulas:
 
 
 def configure_new_bead(
-    part: NXOpen.Part, bead: Any, chain: Sequence[NXOpen.NXObject], flipped: bool, formulas: BeadFormulas
+    part: NXOpen.Part, bead: Any, block_section: NXOpen.Section, flipped: bool, formulas: BeadFormulas
 ) -> NXOpen.Section:
-    """Every setting of a new native bead, on a Section of its own over `chain`. Returns that Section for the caller
-    to destroy should no feature take it (a committed feature owns it)."""
+    """Every setting of a new native bead, on a clone of `block_section` (the curve block's Section, or the one a BA
+    Bead stores). The clone keeps its rules: a sketch's rule is how NX accepts a single line ("Section with a single
+    line can only be supported if the line is part of a sketch"), which a dumb rule over the bare line loses. The
+    block's own Section is never handed over. Returns the clone for the caller to destroy should no feature take it (a
+    committed feature owns it)."""
     builder_type = type(bead)  # not NXOpen.Features.SheetMetal.BeadBuilder: see height_side
     bead.IncludeRounding = True
     bead.CrossSectionType = builder_type.CrossSectionTypeOptions.Circular
@@ -140,7 +125,7 @@ def configure_new_bead(
     # NX's own default for a new bead: linked to the preferences' Minimum Tool Clearance expression.
     bead.MinimumToolClearance.SetFormula(part.Preferences.SheetMetalPreferences.GetMinimumToolClearance().Name)
     bead.Sketch = None  # as the recorded journal: no slave sketch, then the Section assigned
-    section = create_curve_section(part, chain)
+    section = block_section.CloneSection()
     bead.Section = section
     bead.Height.SetFormula(formulas.height)
     bead.Radius.SetFormula(formulas.radius)
@@ -161,7 +146,6 @@ def validation_problem(uf_session: Any, bead: Any) -> str | None:
 
 def register_bead_core() -> None:
     """`application/BeadCore.py`'s `main`: registers the BA Bead update callbacks for this NX session."""
-    _log.debug("TRACE core library code: %s", trace_code_origin())  # TRACE (temporary)
     register_custom_feature_class(
         BEAD_CF_CLASS,
         pre_update=_pre_update,
@@ -184,13 +168,10 @@ def _create_native_bead(custom_feature: NXOpen.Features.CustomFeature) -> NXOpen
     section: NXOpen.Section | None = None
     committed = False
     try:
-        section = configure_new_bead(part, builder, _input_curves(values[SECTION]), bool(values[FLIPPED]), formulas)
+        stored = values[SECTION]
+        _input_curves(stored)  # a clear error for a Section that is missing or gives no curves
+        section = configure_new_bead(part, builder, stored, bool(values[FLIPPED]), formulas)
         problem = validation_problem(_session_context().uf, builder)
-        _log.debug(  # TRACE (temporary)
-            "TRACE core native bead: code-built Section %s (dumb curve rule), validation %s",
-            section.Tag,
-            problem or "ok",
-        )
         if problem is not None:
             raise CustomFeatureError(problem)
         feature = builder.CommitFeature()
@@ -216,9 +197,32 @@ def _internal_pre_update(event: Any) -> None:
     builder: Any = part.Features.SheetmetalManager.CreateBeadFeatureBuilder(feature)
     try:
         builder.HeightSide = height_side(builder, bool(values[FLIPPED]))
-        replace_section_curves(part, builder.Section, _input_curves(values[SECTION]))
+        stored = values[SECTION]
+        replace_section_rules(builder.Section, stored, _input_curves(stored))
     finally:
         builder.Destroy()
+
+
+def replace_section_rules(section: NXOpen.Section, source: NXOpen.Section, chain: Sequence[NXOpen.NXObject]) -> None:
+    """The native bead's Section takes the stored Section's own rules (a sketch's rule included: a dumb rule over a
+    single bare line is rejected), with the old outputs mapped to the new so downstream references survive, as Siemens'
+    TelescopeMirror EditSection does. `chain` (the stored Section's curves) gives the seed."""
+    section.PrepareMappingData()
+    section.Clear()
+    for data in source.GetSectionData():
+        section.AddToSection(
+            list(data.GetRules()),
+            chain[0],
+            data.GetStartConnector(),
+            data.GetEndConnector(),
+            NXOpen.Point3d(0.0, 0.0, 0.0),
+            NXOpen.Section.Mode.Create,
+            False,
+        )
+    new, old = list(section.GetOutputCurves()), list(section.GetOldOutputCurves())
+    for old_curve, new_curve in zip(old, new, strict=False):
+        section.MapSectionElements(old_curve, new_curve)
+    section.CleanMappingData()
 
 
 def _create_geometry(event: Any) -> None:
@@ -264,27 +268,9 @@ def _input_curves(section: Any) -> list[NXOpen.NXObject]:
     if section is None:
         raise CustomFeatureError("Its input Section is missing.")
     curves = section_curves(section)
-    _log.debug(  # TRACE (temporary)
-        "TRACE core input: Section %s gives curves %s",
-        getattr(section, "Tag", "?"),
-        [(type(c).__name__, c.Tag) for c in curves],
-    )
     if not curves:
         raise CustomFeatureError("Its input Section gives no curves (they were deleted, or none were selected).")
     return curves
-
-
-def trace_code_origin() -> str:
-    """TRACE (temporary): which files this interpreter's BA Bead code was loaded from, and the schema it reads with.
-    The core library and the dialog each load their own copy, and the core library keeps its copy for the whole NX
-    session."""
-    import sys
-
-    files = {
-        name: getattr(sys.modules.get(name), "__file__", "?")
-        for name in ("banxopen.bead.feature", "banxopen.sheetmetal.nx_beads", "banxopen.foundation")
-    }
-    return f"{files}; BEAD_SCHEMA attributes {[a.name for a in BEAD_SCHEMA.attributes]}"
 
 
 # ---- For the dialog ----

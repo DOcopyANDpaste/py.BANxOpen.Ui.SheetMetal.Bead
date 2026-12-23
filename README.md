@@ -19,7 +19,7 @@ One flat package, `banxopen.bead`. The one boundary that matters is NX-free (uni
 | `logic.py` | Every decision: which SPECs are offered, the pre-fill, what blocks Apply, the warnings, the selection list, the preferences label (`BeadToolLogic` → `BeadView`) | no |
 | `presenter.py` | Blocks → `BeadControls` → one `BeadTool` gesture → render the `BeadView`; owns the checked SPEC row | no |
 | `text.py` | Everything the tool says: the block labels and columns (`UiText`) and its messages (`BeadText`) | no |
-| `session.py` | The dialog's NX gestures (`BeadTool`): reads the part and the selection, splits it into chains, places the direction arrow, and on Apply creates or edits the BA Bead, its SPEC expressions, name, stamp and requirement | yes |
+| `session.py` | The dialog's NX gestures (`BeadTool`): reads the part and the selection, splits it into chains, places the direction arrow, and on Apply creates or edits the BA Bead, its SPEC expressions, name and stamp; writes the requirements outside the dialog | yes |
 | `preview.py` | NX's own preview of each bead, committing nothing | yes |
 | `feature.py` | The BA Bead's NX building and its core library callbacks. Thin imports: NX loads it in an interpreter of its own (see below) | yes |
 | `uf.py` | Every `NXOpen.UF` call, with the class that owns it in Python | yes |
@@ -29,7 +29,7 @@ One flat package, `banxopen.bead`. The one boundary that matters is NX-free (uni
 | `application/CustomFeatureConfiguration.xml` | Declares the BA Bead custom feature to NX (read at NX startup) | yes |
 
 [docs/bead-dialog-blocks.md](docs/bead-dialog-blocks.md) has the block roster and what each block does, the
-read-only Sheet Metal Preferences, the requirements written on Apply, and the checkbox tree.
+read-only Sheet Metal Preferences, the requirements, and the checkbox tree.
 
 ### The core library's interpreter
 
@@ -45,6 +45,14 @@ Apply, or when a part with BA Beads opens). Two consequences, both enforced:
 
 If BeadCore does not run, Apply now fails ("the BA Bead's update code did not run") and its undo takes the custom
 feature back, instead of reporting a bead that has nothing in it.
+
+### Requirements
+
+The bead requirements are written when the dialog closes, never during Apply. Writing an NX requirement clears NX's
+undo list, and the dialog needs its own undo marks: written in Apply, they were lost and NX crashed on the next Apply.
+
+So a bead can be undone with Ctrl+Z only while it has no requirement yet. If a bead is undone or deleted after that,
+the next launch of the dialog brings the requirements back in line.
 
 ## Changing messages
 
@@ -76,7 +84,7 @@ Message box titles and the unexpected-error text are `NxDialogText` (BANxOpen.Fo
 3. Keep one chain. Check a SPEC row. R / W / H / P RAD show its values; the direction arrow sits on the first curve.
    Show Preview previews the bead, and flipping the direction flips it.
 4. Apply. A `<SPEC>_BA Bead(n)` node appears, the bead formed in the sheet; the curve block is empty again. **One**
-   Ctrl+Z takes it back together with its requirement. Information lists its parents.
+   Apply again on another chain: the dialog keeps working. Information lists its parents.
 5. Select a chain that already carries a bead. The line is an error pointing to Edit with Rollback, and Apply is
    blocked.
 6. Right-click a BA Bead → Edit with Rollback. This dialog opens with the bead's curves, its SPEC radio and checked
@@ -90,6 +98,12 @@ Message box titles and the unexpected-error text are `NxDialogText` (BANxOpen.Fo
 11. Draw a sketch on the fly in the curve block, then cancel it. The dialog keeps working, and the SPEC tree is not
     empty.
 12. Close the dialog with a preview showing. The preview goes. After closing, the syslog has no errors.
+13. Pick a single line from a sketch (an existing one, then one drawn on the fly). The preview shows, and Apply makes
+    the bead.
+14. On a new part, apply two beads of the same SPEC, one after the other. Both apply; one `BA_REQ_BEAD_<SPEC>_PAIR`
+    requirement names both once the dialog closes, and its check passes. Delete one bead and reopen the dialog: the
+    requirement names the other. Delete the last: the requirement goes.
+15. On a metric part, the SPEC rows are listed and a bead applies with its inch depth.
 
 ## Development
 

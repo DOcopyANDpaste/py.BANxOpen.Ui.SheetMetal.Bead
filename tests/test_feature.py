@@ -115,3 +115,72 @@ def test_the_core_builds_from_the_stored_sections_curves_and_refuses_none(monkey
             feature._input_curves(SimpleNamespace(name="empty", Tag=2))
         with pytest.raises(error, match="Section is missing"):
             feature._input_curves(None)
+
+
+class _FakeSection(SimpleNamespace):
+    """Stands in for NXOpen.Section: its clone is a new Section."""
+
+    def CloneSection(self) -> Any:  # noqa: N802  (NX's name)
+        return _FakeSection(Tag=self.Tag + 100)
+
+
+class _FakeNewBead(SimpleNamespace):
+    """Stands in for a new BeadBuilder: settable fields, NX's enum classes on its type, formula setters."""
+
+    HeightSideOptions = _Options
+    CrossSectionTypeOptions = SimpleNamespace(Circular="circular")
+    EndTypeOptions = SimpleNamespace(Formed="formed")
+
+    def __init__(self) -> None:
+        formula = lambda: SimpleNamespace(SetFormula=lambda f: None)  # noqa: E731
+        super().__init__(
+            MinimumToolClearance=formula(), Height=formula(), Radius=formula(), DieRadius=formula(), Section=None
+        )
+
+
+def test_a_new_bead_takes_a_clone_of_the_block_section_never_the_block_section_itself():
+    """A single sketch line is valid only through the block's own rules (a sketch's rule): a dumb rule over the bare
+    line is rejected. The block keeps its own Section; the bead gets a clone."""
+    with fake_nxopen():
+        feature = importlib.import_module("banxopen.bead.feature")
+        part = SimpleNamespace(
+            Preferences=SimpleNamespace(
+                SheetMetalPreferences=SimpleNamespace(GetMinimumToolClearance=lambda: SimpleNamespace(Name="MTC"))
+            )
+        )
+        block = _FakeSection(Tag=1)
+        bead = _FakeNewBead()
+
+        section = feature.configure_new_bead(part, bead, block, False, feature.BeadFormulas("h", "r", "d"))
+
+        assert section is bead.Section and section is not block and section.Tag == 101
+
+
+class _RecordingSection(SimpleNamespace):
+    """Stands in for the native bead's NXOpen.Section under update: records the TelescopeMirror mapping steps."""
+
+    def __init__(self) -> None:
+        super().__init__(Tag=50, calls=[])
+
+    def __getattr__(self, name: str) -> Any:
+        if name in ("GetOutputCurves", "GetOldOutputCurves"):
+            return lambda: ["out"]
+        if name == "GetSectionData":
+            return lambda: []
+        return lambda *args: self.calls.append((name, args))
+
+
+def test_an_update_gives_the_bead_the_stored_sections_own_rules_with_outputs_mapped():
+    with fake_nxopen():
+        feature = importlib.import_module("banxopen.bead.feature")
+        rules = ["sketch rule"]
+        data = SimpleNamespace(GetRules=lambda: rules, GetStartConnector=lambda: None, GetEndConnector=lambda: None)
+        stored = SimpleNamespace(Tag=1, GetSectionData=lambda: [data])
+        section = _RecordingSection()
+
+        feature.replace_section_rules(section, stored, ["seed curve"])
+
+        names = [name for name, _ in section.calls]
+        assert names == ["PrepareMappingData", "Clear", "AddToSection", "MapSectionElements", "CleanMappingData"]
+        added = section.calls[2][1]
+        assert added[0] == rules and added[1] == "seed curve"

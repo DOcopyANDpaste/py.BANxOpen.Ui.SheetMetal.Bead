@@ -184,9 +184,12 @@ class BeadText:
 
     def requirement_write_failed(self, detail: str | None) -> str:
         return (
-            "The beads were built, but their requirement could not be written, so nothing was committed: "
-            f"{detail or ''}"
+            "The beads were built, but their requirements could not be brought up to date: "
+            f"{detail or ''}{_PARA}They are brought up to date the next time the Bead tool opens."
         )
+
+    def requirements_written_with_notes(self, notes: Iterable[str]) -> str:
+        return f"The bead requirements were brought up to date.{_PARA}{chr(10).join(notes)}"
 
     def no_specs(self, bead_spec: str, reason: str) -> str:
         return f"Bead SPEC '{bead_spec}' offers no SPECs: {reason}."
