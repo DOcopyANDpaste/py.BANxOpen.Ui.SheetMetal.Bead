@@ -220,6 +220,7 @@ class BeadTool:
 
         self._close_previews()  # their builders are open on the same curves
         with UndoScope(self._context.session, "Create/Update Bead") as undo:
+            self._trace_sketches()  # TRACE (temporary): sketch on the fly
             if not self._build_beads(spec, controls):
                 return OperationResult.fail(SheetMetalCodes.BEAD_CREATE_FAILED, self._text.build_failed)
             undo.commit()
@@ -331,6 +332,28 @@ class BeadTool:
                 SheetMetalCodes.REQUIREMENT_REFRESH_FAILED, self._text.requirement_write_failed(failure)
             )
         return OperationResult.success(message=self._text.requirements_written_with_notes(notes) if notes else None)
+
+    def _trace_sketches(self) -> None:
+        """TRACE (temporary): before Apply builds, the current feature and the sketch feature each chain came from."""
+        try:
+            part = self._context.work_part
+            current = part.CurrentFeature
+            lines = [
+                f"  current feature: {current.JournalIdentifier if current is not None else None} "
+                f"(timestamp {current.Timestamp if current is not None else None})"
+            ]
+            for line in self._lines:
+                sketch = line.item.from_sketch
+                feature = sketch.Feature if sketch is not None else None
+                lines.append(
+                    f"  {line.target.label}: sketch {sketch.Name if sketch is not None else None}, feature "
+                    f"{feature.JournalIdentifier if feature is not None else None}, timestamp "
+                    f"{feature.Timestamp if feature is not None else None}, suppressed "
+                    f"{feature.Suppressed if feature is not None else None}, Section {line.item.section.Tag}"
+                )
+            _log.debug("TRACE before Apply builds:\n%s", "\n".join(lines))
+        except Exception as ex:  # noqa: BLE001 - a trace must never fail
+            _log.debug("TRACE before Apply builds: unreadable: %s", ex)
 
     def _load_specs(self, standard: StandardInfo, bead_spec: str) -> tuple[tuple[BeadSpecRow, ...], str | None]:
         text = self._text
